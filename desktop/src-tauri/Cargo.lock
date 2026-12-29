@@ -2731,6 +2731,7 @@ dependencies = [
  "png 0.17.16",
  "regex",
  "reqwest",
+ "rustls",
  "semver",
  "serde",
  "serde_json",

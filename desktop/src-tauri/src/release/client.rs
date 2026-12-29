@@ -220,6 +220,11 @@ fn now_ms() -> String {
 }
 
 fn client(connect: Duration, total: Duration) -> Result<reqwest::Client, AppError> {
+    // 不能指望 updater 代装：它只在检查更新时装，关了自动检查更新就没人装，建 Client 直接 panic 带崩应用。
+    // 写法照抄 tauri-plugin-updater：已装过时 install_default 返回 Err，忽略即可。
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
     reqwest::Client::builder()
         .connect_timeout(connect)
         .timeout(total)
@@ -274,6 +279,23 @@ pub async fn is_up(client: &reqwest::Client, url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 单测进程里没有人装加密实现（正如关了自动检查更新的应用）：必须拿到「连不上」，不能 panic。
+    #[tokio::test]
+    async fn 没有检查过更新也能发请求() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let ep = Endpoint {
+            url: format!("http://127.0.0.1:{port}"),
+            user: "u".into(),
+            secret: "s".into(),
+        };
+        let err = call(&ep, recent_body(), QUICK_TIMEOUT).await.unwrap_err();
+        assert_eq!(err.code, "release.unreachable");
+    }
 
     /// 期望值由 Java `Mac.getInstance("HmacSHA256")`（服务端同款写法）算出，并用 Python hmac 复核。
     /// 密钥 / 用户各带中文，钉住「按 UTF-8 字节签」。

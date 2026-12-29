@@ -40,6 +40,9 @@ tauri-plugin-dialog = "2"
 # 发版服务客户端（release/client.rs）。updater 插件已传递依赖同一份 reqwest 0.13 与 sha2；
 # 关掉 reqwest 默认 feature，沿用 updater 已开的 TLS，不引第二套 TLS 实现。
 reqwest = { version = "0.13", default-features = false }
+# reqwest 在这里是 rustls-no-provider：建 Client 前必须先装进程级加密实现，否则 panic。
+# 与 updater 用同一个 ring，不引新实现（见 release/client.rs 的 client()）。
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 sha2 = "0.10"
 # 请求签名 HMAC-SHA256，配 sha2 0.10。
 hmac = "0.12"
