@@ -24,9 +24,9 @@ describe("更新徽章的失败态", () => {
     await act(async () => root.render(<UpdateBadge currentVersion="0.1.1" />));
     expect(host.textContent).toBe("v0.1.1");
   });
-  it("用户主动检查失败：显示「重试」", async () => {
+  it("用户主动检查失败：也回到版本号（原因走 toast）", async () => {
     state.errorToastAllowed = true;
     await act(async () => root.render(<UpdateBadge currentVersion="0.1.1" />));
-    expect(host.textContent).toBe("重试");
+    expect(host.textContent).toBe("v0.1.1");
   });
 });

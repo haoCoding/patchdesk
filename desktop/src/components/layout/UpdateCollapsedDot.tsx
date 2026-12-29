@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { friendlyError, useUpdate } from "../../contexts/UpdateContext";
+import { useUpdate } from "../../contexts/UpdateContext";
 
 /**
  * 折叠态侧栏的更新状态点（2026-10-18，混合交互方案）。
@@ -24,10 +24,10 @@ import { friendlyError, useUpdate } from "../../contexts/UpdateContext";
  * - downloading → 11px 进度环（不可点，title 显示百分比；不确定态旋转，
  *                 animate-spin 已在 data-app-hidden 暂停列表）
  * - ready       → 绿色实心点，点击取消自动重启倒计时（安全动作）
- * - error       → 红色快脉冲点，点击直接重试（自动检查失败不显示）
+ * - error       → 不显示（口径同 UpdateBadge：失败不常亮提示，主动检查的原因走 toast）
  */
 export function UpdateCollapsedDot() {
-  const { status, update, progress, progressIndeterminate, error, errorCode, errorToastAllowed, isDismissed, openUpdateNotes, downloadAndInstall, cancelAutoRestart, manualCheckForUpdate } = useUpdate();
+  const { status, update, progress, progressIndeterminate, isDismissed, openUpdateNotes, downloadAndInstall, cancelAutoRestart } = useUpdate();
 
   // downloading：无需行动（顶栏读数 + 本环就是全部反馈），渲染为不可点元素
   if (status === "downloading") {
@@ -57,23 +57,6 @@ export function UpdateCollapsedDot() {
         title="更新已安装，点击取消自动重启"
         aria-label="更新已安装，点击取消自动重启"
         onClick={() => cancelAutoRestart()}
-      />
-    );
-  }
-  // 自动检查失败不亮红点，口径同 UpdateBadge
-  if (status === "error" && errorToastAllowed) {
-    // 折叠态只有一个 8px 点，title 是唯一的信息出口 —— 必须带上原因，
-    // 否则用户只看到一个一直闪的红点，既不知道出了什么事，也不知道是不是自己网络的问题。
-    const label = error
-      ? `更新失败：${friendlyError(error, errorCode).friendly}`
-      : "更新失败，点击重试";
-    return (
-      <button
-        type="button"
-        className="upd-dot upd-dot--error"
-        title={error ? `${label}\n\n原因：${error}` : label}
-        aria-label={label}
-        onClick={() => manualCheckForUpdate()}
       />
     );
   }
