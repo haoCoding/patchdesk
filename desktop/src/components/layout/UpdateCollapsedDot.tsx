@@ -24,10 +24,10 @@ import { friendlyError, useUpdate } from "../../contexts/UpdateContext";
  * - downloading → 11px 进度环（不可点，title 显示百分比；不确定态旋转，
  *                 animate-spin 已在 data-app-hidden 暂停列表）
  * - ready       → 绿色实心点，点击取消自动重启倒计时（安全动作）
- * - error       → 红色快脉冲点，点击直接重试
+ * - error       → 红色快脉冲点，点击直接重试（自动检查失败不显示）
  */
 export function UpdateCollapsedDot() {
-  const { status, update, progress, progressIndeterminate, error, errorCode, isDismissed, openUpdateNotes, downloadAndInstall, cancelAutoRestart, manualCheckForUpdate } = useUpdate();
+  const { status, update, progress, progressIndeterminate, error, errorCode, errorToastAllowed, isDismissed, openUpdateNotes, downloadAndInstall, cancelAutoRestart, manualCheckForUpdate } = useUpdate();
 
   // downloading：无需行动（顶栏读数 + 本环就是全部反馈），渲染为不可点元素
   if (status === "downloading") {
@@ -60,7 +60,8 @@ export function UpdateCollapsedDot() {
       />
     );
   }
-  if (status === "error") {
+  // 自动检查失败不亮红点，口径同 UpdateBadge
+  if (status === "error" && errorToastAllowed) {
     // 折叠态只有一个 8px 点，title 是唯一的信息出口 —— 必须带上原因，
     // 否则用户只看到一个一直闪的红点，既不知道出了什么事，也不知道是不是自己网络的问题。
     const label = error

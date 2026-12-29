@@ -101,18 +101,22 @@ async function flush(times = 12) {
   for (let i = 0; i < times; i++) await act(async () => {});
 }
 
-async function mount() {
-  host = document.createElement("div");
-  document.body.appendChild(host);
-  root = createRoot(host);
+async function render(autoCheck?: boolean) {
   await act(async () => {
     root?.render(
-      <UpdateProvider>
+      <UpdateProvider autoCheck={autoCheck}>
         <Probe />
       </UpdateProvider>,
     );
   });
   await flush();
+}
+
+async function mount(autoCheck?: boolean) {
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await render(autoCheck);
 }
 
 /** 模拟 Rust 侧 emit：直接调用注册过的 handler。 */
@@ -193,6 +197,29 @@ describe("监听注册与启动自检的顺序", () => {
     localStorage.setItem(LAST_CHECK_KEY, String(Date.now() - 25 * 60 * 60 * 1000));
     await mount();
 
+    expect(state().status).toBe("checking");
+  });
+});
+
+describe("自动检查更新开关", () => {
+  it("关闭时启动不检查，24 小时定时也不检查，手动检查照常", async () => {
+    await mount(false);
+    await act(async () => {
+      vi.advanceTimersByTime(25 * 60 * 60 * 1000);
+    });
+    expect(h.invoke).not.toHaveBeenCalledWith("check_update");
+    expect(state().status).toBe("idle");
+
+    await act(async () => state().manualCheckForUpdate());
+    expect(h.invoke).toHaveBeenCalledWith("check_update");
+  });
+
+  it("运行中打开开关立即检查一次（设置异步读到开启也走这条路）", async () => {
+    await mount(false);
+    expect(h.invoke).not.toHaveBeenCalledWith("check_update");
+
+    await render(true);
+    expect(h.invoke).toHaveBeenCalledWith("check_update");
     expect(state().status).toBe("checking");
   });
 });

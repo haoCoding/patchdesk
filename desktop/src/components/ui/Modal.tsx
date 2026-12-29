@@ -63,6 +63,8 @@ export function Modal({
       data-exiting={!visible || undefined}
       style={{ zIndex }}
       onClick={visible && closeOnOverlay ? onClose : undefined}
+      // 点遮罩不关时也不让它抢走焦点：否则焦点落到 body，挂在弹窗上的 Esc 监听收不到，输入也中断
+      onMouseDown={closeOnOverlay ? undefined : (e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
     >
       <div
         ref={surfaceRef}

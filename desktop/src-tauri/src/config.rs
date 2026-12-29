@@ -26,6 +26,9 @@ pub struct AppConfig {
     /// 开机自启（与 tauri-plugin-autostart 同步的镜像值，供前端读取）。
     #[serde(default, rename = "autostartEnabled", alias = "autostart_enabled")]
     pub autostart_enabled: bool,
+    /// 启动时与每 24 小时自动检查更新。默认关：还没发过版时检查必然失败，由用户自己决定开。
+    #[serde(default, rename = "autoCheckUpdate")]
+    pub auto_check_update: bool,
 }
 
 /// 配置文件路径：`{config_dir}/config.json`。
@@ -95,14 +98,17 @@ pub fn write_json<T: Serialize>(
 fn old_config_survives_and_ipc_roundtrips() {
     let empty: AppConfig = serde_json::from_str("{}").unwrap();
     assert!(!empty.release_webview_on_close && !AppConfig::default().release_webview_on_close);
+    assert!(!empty.auto_check_update, "旧配置文件没有这个字段时按关闭");
     let old: AppConfig =
         serde_json::from_str(r#"{"release_webview_on_close":true,"autostart_enabled":true}"#)
             .unwrap();
     let json = serde_json::to_value(old).unwrap();
     assert_eq!(
         json,
-        serde_json::json!({"releaseWebviewOnClose":true,"autostartEnabled":true})
+        serde_json::json!({"releaseWebviewOnClose":true,"autostartEnabled":true,"autoCheckUpdate":false})
     );
+    let on: AppConfig = serde_json::from_str(r#"{"autoCheckUpdate":true}"#).unwrap();
+    assert!(on.auto_check_update);
     assert!(
         serde_json::from_value::<AppConfig>(json)
             .unwrap()

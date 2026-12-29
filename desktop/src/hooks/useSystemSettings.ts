@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient, useIsMutating } from "@tanstack/
 import { invoke } from "../lib/tauri";
 import { toast } from "../components/ui/toast";
 
-type Config = { autostartEnabled: boolean; releaseWebviewOnClose: boolean };
+type Config = { autostartEnabled: boolean; releaseWebviewOnClose: boolean; autoCheckUpdate: boolean };
 const key = ["system-settings"];
 
 export async function readSettings(): Promise<Config> {
@@ -17,6 +17,7 @@ export async function saveSettings(patch: Partial<Config>) {
     config.autostartEnabled = await invoke<boolean>("set_autostart", { enabled: patch.autostartEnabled });
   }
   if (patch.releaseWebviewOnClose !== undefined) config.releaseWebviewOnClose = patch.releaseWebviewOnClose;
+  if (patch.autoCheckUpdate !== undefined) config.autoCheckUpdate = patch.autoCheckUpdate;
   await invoke("save_config", { config });
   return config;
 }

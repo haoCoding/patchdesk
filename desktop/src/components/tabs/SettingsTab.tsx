@@ -55,6 +55,9 @@ export function SettingsTab({ route, platform, onReadHistory }: {
             checked={config?.autostartEnabled ?? false} onChange={(value) => save({ autostartEnabled: value })} />
           <ToggleRow id="release" label="关窗时释放界面内存" sub={releaseWebviewHint(platform)} disabled={busy}
             checked={config?.releaseWebviewOnClose ?? false} onChange={(value) => save({ releaseWebviewOnClose: value })} />
+          <ToggleRow id="auto-update" label="自动检查更新" disabled={busy}
+            sub="启动时和之后每 24 小时检查一次新版本；关闭时可点左下角版本号或托盘菜单「检查更新」手动检查"
+            checked={config?.autoCheckUpdate ?? false} onChange={(value) => save({ autoCheckUpdate: value })} />
         </Card>
       </div>
       <div id="appearance" data-group tabIndex={-1}>

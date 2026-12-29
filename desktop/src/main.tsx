@@ -6,6 +6,7 @@ import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import App from "./App";
 import { UpdateProvider } from "./contexts/UpdateContext";
+import { useSystemSettings } from "./hooks/useSystemSettings";
 import { getStoredTheme } from "./lib/theme";
 import { initializeAppearance } from "./lib/appearance";
 import "./index.css";
@@ -31,12 +32,18 @@ const queryClient = new QueryClient({
   },
 });
 
+function UpdateRoot() {
+  // 设置还没读到时按「关」处理，读到开启后 UpdateProvider 会补一次启动检查
+  const autoCheck = useSystemSettings().config?.autoCheckUpdate ?? false;
+  return <UpdateProvider autoCheck={autoCheck}><App /></UpdateProvider>;
+}
+
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
         <ToastProvider>
-          <UpdateProvider><App /></UpdateProvider>
+          <UpdateRoot />
         </ToastProvider>
       </QueryClientProvider>
     </ErrorBoundary>

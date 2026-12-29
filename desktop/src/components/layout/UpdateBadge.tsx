@@ -24,7 +24,7 @@ import { formatBytes, formatBytesPerSec } from "../../lib/utils";
  * - downloading `42%`      → 进度环按百分比推进
  * - ready       `重启`      → 点击重启
  * - uptodate    `最新`      → 4 秒后自动回 idle
- * - error       `重试`      → 点击重试
+ * - error       `重试`      → 点击重试（只在用户主动发起的检查/下载失败时；自动检查失败仍显示版本号）
  */
 export function UpdateBadge({ currentVersion }: { currentVersion?: string }) {
   const { status, update, progress, progressIndeterminate, bytesPerSec, downloadedBytes, totalBytes, restarting, autoRestartIn, cancelAutoRestart, error, errorCode, errorToastAllowed, manualCheckForUpdate, downloadAndInstall, restart, openUpdateNotes, isDismissed, manualCheck, acknowledgeUptodate } = useUpdate();
@@ -53,7 +53,7 @@ export function UpdateBadge({ currentVersion }: { currentVersion?: string }) {
     } else if (status === "error") {
       const fe = error ? friendlyError(error, errorCode) : null;
       // 自动检查失败不弹：用户没点任何东西，不该收到红色警报（详见 UpdateContext 的
-      // errorToastAllowed 注释）。徽章与关于页仍会变成「重试」，信息不会丢。
+      // errorToastAllowed 注释），徽章也不变成「重试」。
       if (errorToastAllowed) {
         toast(fe?.friendly ?? "更新检查失败，请重试", "error");
       }
@@ -99,7 +99,9 @@ export function UpdateBadge({ currentVersion }: { currentVersion?: string }) {
   const pct = Math.min(100, Math.max(0, progress));
 
   // ─── idle：版本号，可点击检查 ─────────────
-  if (status === "idle") {
+  // 自动检查失败也按 idle 显示：还没发过版时更新源必然 404，常亮的「重试」只会让人以为出了故障。
+  // 用户点版本号主动检查时 errorToastAllowed 为真，失败仍会弹提示并显示「重试」。
+  if (status === "idle" || (status === "error" && !errorToastAllowed)) {
     // 版本号还没拿到时也留一个空槽位：格子必须常驻，否则设置按钮会横跳。
     if (!currentVersion) return <Slot />;
     return (

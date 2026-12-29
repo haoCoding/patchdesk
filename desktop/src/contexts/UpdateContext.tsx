@@ -183,7 +183,12 @@ export const AUTO_RESTART_DELAY_SECS = 8;
 
 // ─── Provider ────────────────────────────
 
-export function UpdateProvider({ children }: { children: ReactNode }) {
+/** `autoCheck` 控制启动自检与 24 小时定时检查；手动检查不受影响。 */
+export function UpdateProvider({ children, autoCheck = true }: { children: ReactNode; autoCheck?: boolean }) {
+  const autoCheckRef = useRef(autoCheck);
+  autoCheckRef.current = autoCheck;
+  /** 更新事件监听全部注册完；启动自检必须等它，原因见下方监听 effect 的注释。 */
+  const [listenReady, setListenReady] = useState(false);
   const [status, setStatus] = useState<UpdateStatus>("idle");
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const [progress, setProgress] = useState(0);
@@ -298,10 +303,10 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     // 定时检查不涉及竞态（首次触发在 CHECK_INTERVAL_MS 之后，监听器早已就绪），留在这里。
-    // 启动自检已移到下方「监听后台更新事件」的 effect 里、await 完所有 listen 之后，
+    // 启动自检在下方单独的 effect，等「监听后台更新事件」的 effect 把所有 listen 注册完才发，
     // 原因见那里的注释。
     timerRef.current = setInterval(() => {
-      if (!isAppHidden()) void checkForUpdate();
+      if (!isAppHidden() && autoCheckRef.current) void checkForUpdate();
     }, CHECK_INTERVAL_MS);
 
     // cleanup 同时管两个定时器：24h 检查的 interval 在本 effect 里设，
@@ -455,10 +460,33 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
     //
     // 仅交换两个 effect 的顺序不够：两边的 async 部分都在微任务队列里排队，
     // IPC 完成先后仍不保证。只有把它放在 `await` 完所有 listen 之后才真正无竞态。
+    // 现在这里只置 listenReady，自检本身在下一个 effect：还要等「自动检查更新」开关（设置是异步读的）。
+    setupListeners().then(() => {
+      // cancelled 时不再发起检查（组件已卸载，监听器也已注销）
+      if (cancelled) return;
+      listening.current = true;
+      setListenReady(true);
+    }).catch((e) => {
+      if (cancelled) return;
+      unlisteners.splice(0).forEach((stop) => stop());
+      setError(String(e));
+      setErrorToastAllowed(false);
+      setStatus("error");
+    });
+    return () => {
+      cancelled = true;
+      listening.current = false;
+      unlisteners.forEach((fn) => fn());
+    };
+  }, []);
+
+  // ─── 启动自检：监听就绪且开关打开时跑一次；运行中打开开关也立即查一次 ──────
+  useEffect(() => {
+    if (!listenReady || !autoCheck) return;
     const doStartupCheck = async () => {
       // 读不到上次检查时间（隐私模式/存储被禁/配额满）不能中断启动自检链：
-      // getItem 抛错会让这个 async 函数 reject，而调用方是 setupListeners().then(...)，
-      // 异常被 then 链静默吞掉——表现是"永远不检查更新"。降级为"当作超过 24 小时"，
+      // getItem 抛错会让这个 async 函数 reject，而调用方是 `void doStartupCheck()`，
+      // 异常无人接——表现是"永远不检查更新"。降级为"当作超过 24 小时"，
       // 最坏多查一次，好过永远不查。
       let lastCheck: string | null = null;
       try {
@@ -473,26 +501,8 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
       }
       await checkForUpdate();
     };
-
-    setupListeners().then(() => {
-      // cancelled 时不再发起检查（组件已卸载，监听器也已注销）
-      if (cancelled) return;
-      listening.current = true;
-      return doStartupCheck();
-    }).catch((e) => {
-      if (cancelled) return;
-      unlisteners.splice(0).forEach((stop) => stop());
-      setError(String(e));
-      setErrorToastAllowed(false);
-      setStatus("error");
-    });
-    return () => {
-      cancelled = true;
-      listening.current = false;
-      unlisteners.forEach((fn) => fn());
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    void doStartupCheck();
+  }, [listenReady, autoCheck, silentCheck, checkForUpdate]);
 
   // ─── 重启应用（方案 C 2026-10-16：先播 1.1s 过渡层，再真正 relaunch）────
 

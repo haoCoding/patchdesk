@@ -35,7 +35,8 @@ export function EnvDialog({ env, onClose }: { env: ReleaseEnv | null; onClose: (
       onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
     {hint && <span className="text-xs text-muted-foreground">{hint}</span>}</label>;
   const secretHint = env?.hasSecret ? "留空 = 保留已保存的密钥" : "在 NC 的发版工具里申请";
-  return <Modal open onClose={busy ? () => {} : onClose} ariaLabel={env ? "编辑发版环境" : "添加发版环境"} className="modal-surface rounded-2xl">
+  // 点遮罩不关：填到一半点偏了会丢掉表单（含密钥），只留「取消」和 Esc
+  return <Modal open closeOnOverlay={false} onClose={busy ? () => {} : onClose} ariaLabel={env ? "编辑发版环境" : "添加发版环境"} className="modal-surface rounded-2xl">
     <div className="flex w-[min(480px,92vw)] flex-col gap-3 p-5">
       <h2 className="text-base font-medium">{env ? "编辑发版环境" : "添加发版环境"}</h2>
       {field("name", "名称", "一个环境对应一套 NC 系统，如「测试」")}
