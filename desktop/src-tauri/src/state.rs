@@ -13,12 +13,15 @@ use tokio::sync::RwLock;
 
 use crate::config::AppConfig;
 use crate::release::store::ReleaseConfig;
+use crate::upload::store::UploadConfig;
 
 pub struct AppState {
     /// 应用配置（跨重启持久化，见 config.rs）。
     pub config: RwLock<AppConfig>,
     /// 发版环境与发送方式（单独的 release.json，见 release/store.rs）。
     pub release: RwLock<ReleaseConfig>,
+    /// 正式环境（FTP 服务器，单独的 upload.json，见 upload/store.rs）。
+    pub upload: RwLock<UploadConfig>,
     /// 配置目录（`{config_dir}`，与 data_dir 相同）。
     pub config_dir: std::path::PathBuf,
     /// 供 notifications feature 关闭时也能注入的 AppHandle 存根。
@@ -32,6 +35,7 @@ impl AppState {
         Arc::new(Self {
             config: RwLock::new(config),
             release: RwLock::new(crate::release::store::load(&config_dir)),
+            upload: RwLock::new(crate::upload::store::load(&config_dir)),
             config_dir,
             app_handle: std::sync::Mutex::new(None),
         })

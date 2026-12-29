@@ -32,6 +32,21 @@ pub fn load(env_id: &str, env_name: &str) -> Result<String, AppError> {
     })
 }
 
+/// 正式环境的 FTP 密码。和个人密钥存在同一个 service 下，靠 id 前缀（`ftp-` / `rel-`）区分。
+pub fn load_password(server_id: &str, name: &str) -> Result<String, AppError> {
+    entry(server_id)?.get_password().map_err(|e| match e {
+        keyring::Error::NoEntry => AppError::input(
+            "upload.noPassword",
+            format!("正式环境「{name}」还没有保存密码"),
+        )
+        .with_hint("到设置 · 正式环境里重新填写密码"),
+        other => AppError::env(
+            "upload.passwordUnreadable",
+            format!("读不出正式环境「{name}」的密码：{other}"),
+        ),
+    })
+}
+
 /// 删环境时顺手清掉。删不掉只留日志：环境已经从配置里移除，残留的一条不会再被读到。
 pub fn forget(env_id: &str) {
     let result = entry(env_id).and_then(|e| match e.delete_credential() {

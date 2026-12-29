@@ -6,6 +6,7 @@ import { SettingsChoice } from "../ui/SettingsChoice";
 import { useSystemSettings } from "../../hooks/useSystemSettings";
 import { InstallRow } from "./InstallRow";
 import { EnvSection } from "../settings/EnvSection";
+import { ServerSection } from "../settings/ServerSection";
 import { useEffect, useState } from "react";
 import { invoke, invokeOrToast } from "../../lib/tauri";
 import { toast } from "../ui/toast";
@@ -41,12 +42,15 @@ export function SettingsTab({ route, platform, onReadHistory }: {
     <section className="shell-page">
       <h1>设置</h1>
       <nav className="shell-sections" aria-label="设置分类">
-        {[["release-envs", "发版环境"], ["general", "常规"], ["appearance", "外观"], ["about", "安装与关于"]].map(([id, label]) => (
+        {[["release-envs", "发版环境"], ["upload-servers", "正式环境"], ["general", "常规"], ["appearance", "外观"], ["about", "安装与关于"]].map(([id, label]) => (
           <button key={id} aria-current={section === id ? "location" : undefined} onClick={() => go(id)}>{label}</button>
         ))}
       </nav>
       <div id="release-envs" data-group tabIndex={-1}>
         <EnvSection />
+      </div>
+      <div id="upload-servers" data-group tabIndex={-1}>
+        <ServerSection />
       </div>
       <div id="general" data-group tabIndex={-1}>
         <Card className="shell-group">

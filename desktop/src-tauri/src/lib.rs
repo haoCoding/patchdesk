@@ -17,6 +17,7 @@ pub mod notify;
 pub mod release;
 pub mod security;
 pub mod state;
+pub mod upload;
 
 // main.rs 用 `use patchdesk::*;` 一把引入；AppState 是最常被引用的托管状态，
 // 在根上再导出，避免 main.rs 里写 `use patchdesk::state::AppState` 的长路径。

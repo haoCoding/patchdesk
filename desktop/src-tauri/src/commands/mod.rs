@@ -12,6 +12,8 @@ mod ui_error;
 pub use ui_error::*;
 mod release_cmds;
 pub use release_cmds::*;
+mod upload_cmds;
+pub use upload_cmds::*;
 mod system;
 mod update;
 mod update_policy;

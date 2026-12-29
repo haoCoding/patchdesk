@@ -534,6 +534,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             commands::release_wait_cancel,
             commands::release_wait_dismiss,
             commands::release_pick_zips,
+            commands::upload_servers,
+            commands::upload_server_save,
+            commands::upload_server_delete,
+            commands::upload_server_test,
+            commands::upload_file_sizes,
+            commands::upload_check,
+            commands::upload_start,
+            commands::upload_task,
+            commands::upload_task_clear,
+            commands::upload_cancel,
         ])
         .on_window_event(|window, event| match event {
             _ if window.label() != "main" => (),

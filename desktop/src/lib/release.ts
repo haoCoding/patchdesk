@@ -136,12 +136,15 @@ export const newReleaseRow = (path: string): ReleaseRow => ({
   note: "",
 });
 
-/** 追加补丁包：只收 zip，同一个文件不重复加（Windows 路径不分大小写）。 */
-export function addZips(rows: ReleaseRow[], paths: string[]): ReleaseRow[] {
+/** 要追加的补丁包：只收 zip，同一个文件不重复加（Windows 路径不分大小写）。 */
+export function newZips(existing: string[], paths: string[]): string[] {
   const key = (p: string) => p.replace(/\//g, "\\").toLowerCase();
-  const seen = new Set(rows.map((r) => key(r.path)));
-  const added = paths.filter((p) => p.toLowerCase().endsWith(".zip") && !seen.has(key(p)) && seen.add(key(p)));
-  return [...rows, ...added.map(newReleaseRow)];
+  const seen = new Set(existing.map(key));
+  return paths.filter((p) => p.toLowerCase().endsWith(".zip") && !seen.has(key(p)) && seen.add(key(p)));
+}
+
+export function addZips(rows: ReleaseRow[], paths: string[]): ReleaseRow[] {
+  return [...rows, ...newZips(rows.map((r) => r.path), paths).map(newReleaseRow)];
 }
 
 /** 这次会发往哪些环境：有一行选了「所有环境」就是全部，否则是各行选中的，按设置里的顺序。 */

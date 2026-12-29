@@ -49,6 +49,15 @@ hmac = "0.12"
 # 个人密钥存系统密钥库。keyring 3 没有默认后端，不开这两个 feature 会静默用内存里的
 # mock，测试能过、重启后密钥就没了。
 keyring = { version = "3", features = ["windows-native", "apple-native"] }
+# 正式上传（upload/）。两家都只开 ring：默认的 aws-lc-rs 要 C 工具链，还会与上面 rustls 的 ring 争进程级 provider。
+# FTP/FTPS 用同步接口，在阻塞线程里跑，进度与取消靠包一层 Read。
+suppaftp = { version = "13", default-features = false, features = ["rustls-ring"] }
+# SFTP 用纯 Rust 的 russh，不引 libssh2/OpenSSL。算法只留常见服务器会用到的几组。
+russh = { version = "0.67", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-rsa", "key-ecdsa", "hash-sha1"] }
+russh-sftp = "4"
+# GBK 文件名（中文 Windows 上的 FTP 服务）；jiff 是 suppaftp 的 MDTM 返回类型，版本跟它一致。
+encoding_rs = "0.8"
+jiff = { version = "1", default-features = false, features = ["std"] }
 
 # Async runtime（后台任务：可见性复核、任务自愈重启）
 tokio = { version = "1", features = ["sync", "rt", "macros", "time"] }
