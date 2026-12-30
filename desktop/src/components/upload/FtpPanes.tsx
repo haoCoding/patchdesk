@@ -13,8 +13,8 @@ import { LOCAL_KEY, remoteKey, useLocalList, useLocalPath, useRemoteList, useRem
 import { paneAt, usePaneDrag, type Side } from "../../hooks/usePaneDrag";
 import { releaseErrorText } from "../../lib/release";
 import {
-  PROTOCOL_LABEL, ftpConflicts, ftpCount, ftpDelete, ftpEnqueue, ftpLocalHome, ftpLocalRename, ftpLocalTrash, ftpMkdir, ftpRename,
-  groupByDir, picksOf, type Conflict, type ConflictPolicy, type Pick, type TransferRequest, type UploadServer,
+  PROTOCOL_LABEL, datedDir, ftpConflicts, ftpCount, ftpDelete, ftpEnqueue, ftpEnsureDir, ftpLocalHome, ftpLocalRename, ftpLocalTrash,
+  ftpMkdir, ftpPickFiles, ftpRename, groupByDir, picksOf, type Conflict, type ConflictPolicy, type Pick, type TransferRequest, type UploadServer,
 } from "../../lib/upload";
 
 type Dialog =
@@ -40,7 +40,7 @@ export function FtpPanes({ server, policy, onNavigate }: {
   const remote = useRemoteList(server.id, remotePath);
   const [localSel, setLocalSel] = useState<string[]>([]);
   const [remoteSel, setRemoteSel] = useState<string[]>([]);
-  const [drop, setDrop] = useState<{ side: Side; hint: string } | null>(null);
+  const [drop, setDrop] = useState<{ side: Side | "dated"; hint: string } | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
 
   const pane = (side: Side) => side === "local"
@@ -66,20 +66,31 @@ export function FtpPanes({ server, policy, onNavigate }: {
     const picks = picksOf(src.entries, pane(from).sel);
     if (picks.length) void send({ serverId: server.id, direction: from === "local" ? "up" : "down", fromDir: src.path, picks, toDir: dst.path });
   };
-  // 从资源管理器拖进右栏 = 上传这些文件（文件夹由后端按实际类型展开）
-  const uploadPaths = (paths: string[]) => {
-    const dst = remote.data;
-    if (!dst) return;
+  // 资源管理器拖进来或对话框选的本地路径（文件夹由后端按实际类型展开）
+  const uploadPaths = (paths: string[], toDir: string) => {
     for (const g of groupByDir(paths)) {
-      void send({ serverId: server.id, direction: "up", fromDir: g.dir, picks: g.names.map((name) => ({ name, isDir: false })), toDir: dst.path });
+      void send({ serverId: server.id, direction: "up", fromDir: g.dir, picks: g.names.map((name) => ({ name, isDir: false })), toDir });
     }
+  };
+  const uploadHere = (paths: string[]) => { if (remote.data) uploadPaths(paths, remote.data.path); };
+  // 先建好日期目录再入队：查同名要目录在，右栏也能马上跳过去看着文件传完
+  const uploadDated = async (paths: string[]) => {
+    if (!paths.length) return;
+    const dir = datedDir(server);
+    try {
+      await ftpEnsureDir(server.id, dir);
+    } catch (e) {
+      return fail(e);
+    }
+    pane("remote").go(dir);
+    uploadPaths(paths, dir);
   };
   const hint = (side: Side, n: number) => side === "remote"
     ? `松开上传${n ? ` ${n} 项` : ""}到 ${remote.data?.path ?? ""}`
     : `松开下载${n ? ` ${n} 项` : ""}到 ${local.data?.path ?? ""}`;
   // 拖拽回调在按下时就绑定了，松开时要用最新的选中项和目录
-  const latest = useRef({ transfer, uploadPaths, hint, localSel, remoteSel });
-  latest.current = { transfer, uploadPaths, hint, localSel, remoteSel };
+  const latest = useRef({ transfer, uploadHere, uploadDated, hint, localSel, remoteSel });
+  latest.current = { transfer, uploadHere, uploadDated, hint, localSel, remoteSel };
   const drag = usePaneDrag(
     (side) => setDrop(side ? { side, hint: latest.current.hint(side, (side === "remote" ? latest.current.localSel : latest.current.remoteSel).length) } : null),
     (from) => latest.current.transfer(from),
@@ -90,8 +101,10 @@ export function FtpPanes({ server, policy, onNavigate }: {
       const at = paneAt(payload.position.x / devicePixelRatio, payload.position.y / devicePixelRatio);
       if (payload.type === "drop") {
         setDrop(null);
-        if (at === "remote") latest.current.uploadPaths(payload.paths);
-      } else setDrop(at === "remote" ? { side: "remote", hint: latest.current.hint("remote", 0) } : null);
+        if (at === "remote") latest.current.uploadHere(payload.paths);
+        else if (at === "dated") void latest.current.uploadDated(payload.paths);
+      } else if (at === "remote") setDrop({ side: "remote", hint: latest.current.hint("remote", 0) });
+      else setDrop(at === "dated" ? { side: "dated", hint: "" } : null);
     });
     return () => void off.then((f) => f());
   }, []);
@@ -150,6 +163,11 @@ export function FtpPanes({ server, policy, onNavigate }: {
     };
   };
   return <>
+    <button type="button" data-pane="dated" onClick={() => void ftpPickFiles().then(uploadDated, fail)}
+      className={`flex items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 py-3 text-sm transition-colors ${drop?.side === "dated"
+        ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground hover:border-primary/60 hover:text-foreground"}`}>
+      <Icon name="upload" size={16} />把文件拖到这里，或点击选择，上传到 {server.name} 的<span className="font-mono">{datedDir(server)}/</span>
+    </button>
     <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-stretch gap-2">
       <FilePane {...paneProps("local")} title="本地" path={localPath ?? ""}
         errorAction={<Button size="sm" variant="outline" className="self-start" onClick={() => void ftpLocalHome().then(pane("local").go)}>回到用户目录</Button>} />

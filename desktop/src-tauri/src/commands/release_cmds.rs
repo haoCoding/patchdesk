@@ -234,17 +234,26 @@ pub fn release_wait_dismiss() {
     wait::dismiss();
 }
 
-/// 系统文件对话框选补丁包。对话框由后端拉起，不把 dialog 能力直接授给前端。
+/// 系统文件对话框选补丁包。
 #[tauri::command]
 pub async fn release_pick_zips(app: tauri::AppHandle) -> Result<Vec<String>, AppError> {
+    pick_files(&app, "选择补丁包", Some(("补丁包", &["zip"]))).await
+}
+
+/// 系统文件对话框多选文件。对话框由后端拉起，不把 dialog 能力直接授给前端。
+pub(crate) async fn pick_files(
+    app: &tauri::AppHandle,
+    title: &str,
+    filter: Option<(&str, &[&str])>,
+) -> Result<Vec<String>, AppError> {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .file()
-        .set_title("选择补丁包")
-        .add_filter("补丁包", &["zip"])
-        .pick_files(move |files| {
-            let _ = tx.send(files.unwrap_or_default());
-        });
+    let mut dialog = app.dialog().file().set_title(title);
+    if let Some((name, extensions)) = filter {
+        dialog = dialog.add_filter(name, extensions);
+    }
+    dialog.pick_files(move |files| {
+        let _ = tx.send(files.unwrap_or_default());
+    });
     let files = rx
         .await
         .map_err(|_| AppError::internal("release.dialog", "文件对话框异常关闭"))?;

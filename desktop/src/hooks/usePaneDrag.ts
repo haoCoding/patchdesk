@@ -2,10 +2,9 @@ import { useRef, type PointerEvent as ReactPointerEvent } from "react";
 
 export type Side = "local" | "remote";
 
-/** 指针下面是哪一栏（两栏的外框带 `data-pane`）。 */
-export function paneAt(x: number, y: number): Side | null {
-  const el = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-pane]");
-  return (el?.dataset.pane as Side | undefined) ?? null;
+/** 指针下面是哪个拖放目标（两栏的外框和上方的按日期上传条都带 `data-pane`）。 */
+export function paneAt(x: number, y: number): string | null {
+  return document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-pane]")?.dataset.pane ?? null;
 }
 
 /**
@@ -20,7 +19,10 @@ export function usePaneDrag(onHover: (side: Side | null) => void, onDrop: (from:
     const start = { x: e.clientX, y: e.clientY };
     moved.current = false;
     let ghost: HTMLDivElement | null = null;
-    const target = (x: number, y: number) => { const side = paneAt(x, y); return side && side !== from ? side : null; };
+    const target = (x: number, y: number) => {
+      const side = paneAt(x, y);
+      return (side === "local" || side === "remote") && side !== from ? side : null;
+    };
     const move = (ev: PointerEvent) => {
       if (!ghost && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 5) return;
       if (!ghost) {

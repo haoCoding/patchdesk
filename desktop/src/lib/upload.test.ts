@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clickSelect, groupByDir, picksOf, transferText, type Transfer } from "./upload";
+import { clickSelect, datedDir, groupByDir, picksOf, transferText, type Transfer } from "./upload";
 
 describe("FTP", () => {
   const names = ["旧版本", "a.zip", "b.zip", "c.zip"];
@@ -15,6 +15,11 @@ describe("FTP", () => {
   it("选中项按列表顺序，带上是不是文件夹，不在列表里的丢掉", () => {
     const entries = names.map((name, i) => ({ name, isDir: i === 0, size: 0, modified: null }));
     expect(picksOf(entries, ["b.zip", "旧版本", "gone.zip"])).toEqual([{ name: "旧版本", isDir: true }, { name: "b.zip", isDir: false }]);
+  });
+
+  it("一键上传目录：默认目录/年/月日，月日补零，默认目录是根时不出双斜杠", () => {
+    expect(datedDir({ root: "/patch" }, new Date(2026, 0, 5))).toBe("/patch/2026/0105");
+    expect(datedDir({ root: "" }, new Date(2026, 11, 30))).toBe("/2026/1230");
   });
 
   it("拖进来的路径按目录分组，盘符根目录带反斜杠", () => {

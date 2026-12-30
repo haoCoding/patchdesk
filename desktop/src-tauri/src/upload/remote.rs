@@ -140,6 +140,18 @@ pub fn walk(r: &mut dyn Remote, dir: &str) -> Result<Tree, AppError> {
     Ok(out)
 }
 
+/// 逐级建目录（如 /patch/2026/1230），已有的跳过。
+pub fn ensure_dir(r: &mut dyn Remote, dir: &str) -> Result<(), AppError> {
+    let mut path = String::new();
+    for part in dir.split('/').filter(|p| !p.is_empty()) {
+        path = format!("{path}/{part}");
+        if !r.dir_exists(&path)? {
+            r.make_dir(&path)?;
+        }
+    }
+    Ok(())
+}
+
 /// 连同内容删掉一个目录。先当链接删：有的 MLSD 服务器把指向目录的链接报成目录，直接递归会删到链接目标里的
 /// 文件。删文件能删掉 Unix 符号链接，删空目录能删掉 Windows 联接和真的空目录；都不行才是非空的真目录。
 pub fn remove_tree(r: &mut dyn Remote, dir: &str) -> Result<(), AppError> {

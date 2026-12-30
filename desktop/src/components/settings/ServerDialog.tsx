@@ -85,7 +85,7 @@ export function ServerDialog({ server, onClose }: { server: UploadServer | null;
       <div className="grid grid-cols-[1fr_96px] gap-2">{field("host", "主机")}{field("port", "端口")}</div>
       {field("user", "用户名")}
       {field("password", "密码", `${server?.hasPassword ? "留空 = 保留已保存的密码；" : ""}保存后存入系统密钥库，不写进配置文件`)}
-      {field("root", "默认目录", "打开这个 FTP 时右栏先进入的目录")}
+      {field("root", "默认目录", "打开这个 FTP 时右栏先进入的目录；一键上传传到它下面的 年/月日 目录")}
       {form.protocol !== "sftp" && <div className="flex items-center justify-between text-sm">文件名编码
         <SettingsChoice label="文件名编码" value={form.encoding} disabled={!!busy}
           options={[{ value: "auto", label: "自动" }, { value: "utf8", label: "UTF-8" }, { value: "gbk", label: "GBK" }]}

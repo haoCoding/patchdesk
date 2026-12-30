@@ -959,6 +959,18 @@ mod tests {
     }
 
     #[test]
+    fn 按日期建目录_逐级建_已有的跳过() {
+        let mut r = Mem::default();
+        r.dirs.insert("/patch".into());
+        remote::ensure_dir(&mut r, "/patch/2026/1230").unwrap();
+        remote::ensure_dir(&mut r, "/patch/2026/1230").unwrap();
+        assert_eq!(
+            r.dirs.iter().collect::<Vec<_>>(),
+            ["/patch", "/patch/2026", "/patch/2026/1230"]
+        );
+    }
+
+    #[test]
     fn 通知文案只列有的结果() {
         assert_eq!(summary(2, 0), "FTP 传输结束：2 项完成");
         assert_eq!(summary(0, 1), "FTP 传输结束：1 项失败或已取消");

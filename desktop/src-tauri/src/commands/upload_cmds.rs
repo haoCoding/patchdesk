@@ -214,6 +214,22 @@ pub async fn ftp_list(
     .await
 }
 
+/// 逐级建目录，已有的跳过：一键上传到「默认目录/年/月日」前先建好，查同名和右栏跳过去都用得上。
+#[tauri::command]
+pub async fn ftp_ensure_dir(
+    state: State<'_>,
+    server_id: String,
+    dir: String,
+) -> Result<(), AppError> {
+    let dir = normalize_dir(&dir)?;
+    on_server(&state, &server_id, move |r| remote::ensure_dir(r, &dir)).await
+}
+
+#[tauri::command]
+pub async fn ftp_pick_files(app: tauri::AppHandle) -> Result<Vec<String>, AppError> {
+    super::release_cmds::pick_files(&app, "选择要上传的文件", None).await
+}
+
 fn exists_error(name: &str) -> AppError {
     AppError::input("upload.exists", format!("「{name}」已经存在"))
 }
