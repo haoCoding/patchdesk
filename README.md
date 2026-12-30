@@ -2,9 +2,9 @@
 
 把 NC 补丁 zip 一次提交到多个测试环境的桌面小工具（Windows / macOS）。
 
-- **发版**：拖入或选择补丁包，每个包选「部署到」哪个环境（或所有环境），填问题清单号、测试人，
+- **发版**：拖入补丁包，或点击拖放框 /「选择补丁包」选，每个包选「部署到」哪个环境（或所有环境），填问题清单号、测试人，
   一次提交；各环境可以同时发，也可以按顺序发。可选「打完补丁后发版上线并重启测试环境」。
-- **最近发版**：按环境查看自己最近 10 张发版单和每行的执行状态；可勾选环境重启。
+- **最近发版**（发版页里的页签）：按环境查看自己最近 10 张发版单和每行的执行状态；可勾选环境重启。
 - **重启等待**：发出重启后自动探测服务停止、启动，进度显示在页面顶部；关掉窗口也继续，完成后弹系统通知。
 - **FTP**：左栏本地目录、右栏 FTP / FTPS / SFTP 远程目录，页签切换不同的 FTP 环境。按钮、右键菜单或左右拖拽上传下载，
   文件夹连同子目录一起传；远程可新建文件夹、改名、删除。从资源管理器拖进右栏也是上传。
@@ -47,7 +47,7 @@ cd src-tauri && cargo test --no-default-features   # Rust 单测
 |---|---|
 | `desktop/src-tauri/src/release/` | 发版业务：协议客户端、提交任务、重启等待、环境配置、密钥库 |
 | `desktop/src-tauri/src/commands/release_cmds.rs` | 发版命令 |
-| `desktop/src/components/release/` | 发版页、最近发版页、重启等待横幅 |
+| `desktop/src/components/release/` | 发版页（含最近发版页签）、重启等待横幅 |
 | `desktop/src-tauri/src/upload/` | FTP：FTP / FTPS / SFTP 连接与指纹、浏览连接缓存、传输队列、本地目录、配置 |
 | `desktop/src-tauri/src/commands/upload_cmds.rs` | FTP 命令 |
 | `desktop/src/components/upload/` | FTP 页：双栏、传输列表、同名文件与命名弹窗 |

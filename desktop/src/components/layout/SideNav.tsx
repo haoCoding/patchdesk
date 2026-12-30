@@ -18,7 +18,6 @@ export type NavItem = { key: string; label: string; icon: IconName };
  */
 export const WORKSPACE_NAV: NavItem[] = [
   { key: "release", label: "发版", icon: "upload" },
-  { key: "recent", label: "最近发版", icon: "history" },
   { key: "upload", label: "FTP", icon: "server" },
 ];
 

@@ -6,19 +6,24 @@ import { EmptyState } from "../ui/EmptyState";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../ui/table";
 import { ALL_ENVS_LABEL, baseName, type ReleaseEnv, type ReleaseRow } from "../../lib/release";
 
-/** 补丁表格：每行选「部署到」，空表时是拖放区。`over` = 正拖着文件悬停。 */
-export function ReleaseRowsCard({ envs, rows, busy, over, onChange, onRemove }: {
+/** 补丁表格：每行选「部署到」，空表时是拖放区（点击也能选补丁包）。`over` = 正拖着文件悬停。 */
+export function ReleaseRowsCard({ envs, rows, busy, over, onPick, onChange, onRemove }: {
   envs: ReleaseEnv[];
   rows: ReleaseRow[];
   busy: boolean;
   over: boolean;
+  onPick: () => void;
   onChange: (i: number, patch: Partial<ReleaseRow>) => void;
   onRemove: (i: number) => void;
 }) {
   const ring = over ? { outline: "2px dashed hsl(var(--primary))", outlineOffset: 2 } : undefined;
-  if (rows.length === 0) return <Card className="shell-group" style={{ borderStyle: "dashed", ...ring }}>
+  // EmptyState 里有 div / p，不能放进 <button>，整块卡片当按钮用
+  if (rows.length === 0) return <Card role="button" tabIndex={busy ? -1 : 0} aria-disabled={busy} aria-label="选择补丁包"
+    className={`shell-group ${busy ? "" : "cursor-pointer transition-colors hover:bg-muted/40"}`} style={{ borderStyle: "dashed", ...ring }}
+    onClick={() => { if (!busy) onPick(); }}
+    onKeyDown={(e) => { if (!busy && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onPick(); } }}>
     <EmptyState icon="package" className="py-10"
-      description="把补丁 zip 拖到这里，或点右上角「选择补丁包」。包名以「问题清单号_」开头会自动填好清单号。" />
+      description="把补丁 zip 拖到这里，或点击这里选择。包名以「问题清单号_」开头会自动填好清单号。" />
   </Card>;
   const field = (i: number, key: "questionid" | "tester" | "note", label: string) =>
     <Input aria-label={label} className="h-8" value={rows[i][key]} disabled={busy} spellCheck={false}

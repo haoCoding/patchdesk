@@ -18,7 +18,6 @@ import { UpgradeWelcomeBar } from "./components/update/UpgradeWelcomeBar";
 import { isMacRuntime } from "./lib/platform";
 import { Skeleton } from "./components/ui/Skeleton";
 import { ReleaseTab } from "./components/release/ReleaseTab";
-import { RecentTab } from "./components/release/RecentTab";
 import { WaitBanner } from "./components/release/WaitBanner";
 import { useReleaseEvents } from "./hooks/useRelease";
 import { FtpTab } from "./components/upload/FtpTab";
@@ -96,9 +95,8 @@ export default function App() {
             <Suspense fallback={<Skeleton className="m-4 h-40" />}>
               {route.tab === "settings"
                 ? <SettingsTab route={route} platform={status?.platform} onReadHistory={readHistory} />
-                : route.tab === "recent" ? <RecentTab onNavigate={navigate} />
                 : route.tab === "upload" ? <FtpTab onNavigate={navigate} />
-                : <ReleaseTab onNavigate={navigate} />}
+                : <ReleaseTab section={route.anchor} onNavigate={navigate} />}
             </Suspense>
           </ErrorBoundary>
         </main>

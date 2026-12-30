@@ -8,7 +8,7 @@ import { Modal } from "./ui/Modal";
 
 const entries = [
   { id: "page:release", label: "发版", keywords: "提交 补丁 zip patch" },
-  { id: "page:recent", label: "最近发版", keywords: "发版单 重启 recent" },
+  { id: "page:release:recent", label: "最近发版", keywords: "发版单 重启 recent" },
   { id: "page:upload", label: "FTP", keywords: "ftp sftp ftps 上传 下载 远程目录" },
   { id: "general", label: "设置", keywords: "settings 偏好 常规" },
   { id: "release-envs", label: "发版环境", section: "发版", keywords: "服务地址 密钥 用户编码" },
@@ -46,7 +46,8 @@ function Results({ platform, onNavigate }: Props) {
   const selected = matches[index]?.item;
   const choose = (id: string) => {
     recordPaletteUse(id);
-    if (id.startsWith("page:")) onNavigate(id.slice(5));
+    // page:页面[:页内页签]，如 page:release:recent
+    if (id.startsWith("page:")) onNavigate(...(id.slice(5).split(":") as [string, string?]));
     else onNavigate("settings", id);
   };
   useEffect(() => {
