@@ -10,7 +10,7 @@ import { releaseErrorText } from "../../lib/release";
 import { childPath, clickSelect, formatSize, formatTime, type Listing } from "../../lib/upload";
 import type { Side } from "../../hooks/usePaneDrag";
 
-export type PaneCommand = "transfer" | "refresh" | "mkdir" | "rename" | "delete";
+export type PaneCommand = "transfer" | "open" | "refresh" | "mkdir" | "mkdirEnter" | "rename" | "delete";
 
 const ROW = "grid grid-cols-[minmax(0,1fr)_80px_128px] items-center gap-2 px-3";
 
@@ -107,11 +107,6 @@ export function FilePane({ side, title, path, listing, error, loading, selected,
         onKeyDown={(e) => { if (e.key === "Enter") onOpen(typed.trim()); }} />
       {quick}
       <Button variant="ghost" size="icon" aria-label="刷新" onClick={() => onCommand("refresh")}><Icon name="refresh" size={16} /></Button>
-      {remote && <>
-        <Button variant="ghost" size="icon" aria-label="新建文件夹" disabled={!listing} onClick={() => onCommand("mkdir")}><Icon name="plus" size={16} /></Button>
-        <Button variant="ghost" size="icon" aria-label="重命名" disabled={!one} onClick={() => onCommand("rename")}><Icon name="pencil" size={16} /></Button>
-        <Button variant="ghost" size="icon" aria-label="删除" disabled={!selected.length} onClick={() => onCommand("delete")}><Icon name="trash" size={16} /></Button>
-      </>}
     </div>
     <div className={`${ROW} border-b py-1.5 text-xs text-muted-foreground`}><span>名称</span><span className="text-right">大小</span><span>修改时间</span></div>
     <div className="h-[44vh] min-h-[220px] select-none overflow-y-auto text-sm" onClick={(e) => { if (e.target === e.currentTarget) onSelect([]); }}>
@@ -138,8 +133,11 @@ export function FilePane({ side, title, path, listing, error, loading, selected,
       {remote
         ? <MenuItem icon="download" label="下载到本地栏目录" hint={count} disabled={!selected.length} onClick={() => run("transfer")} />
         : <MenuItem icon="upload" label="上传到远程栏目录" hint={count} disabled={!selected.length} onClick={() => run("transfer")} />}
+      {!remote && <MenuItem icon="folder" label="打开" disabled={!listing?.path} onClick={() => run("open")} />}
       <MenuItem icon="refresh" label="刷新" hint="F5" onClick={() => run("refresh")} />
-      {remote && <MenuItem icon="plus" label="新建文件夹" disabled={!listing} onClick={() => run("mkdir")} />}
+      {/* 本地栏在「此电脑」（盘符列表）里不能建目录 */}
+      <MenuItem icon="plus" label="创建目录" disabled={!listing?.path} onClick={() => run("mkdir")} />
+      <MenuItem icon="plus" label="创建目录并进入" disabled={!listing?.path} onClick={() => run("mkdirEnter")} />
       <div className="my-1 border-t" />
       <MenuItem icon="pencil" label="重命名" hint="F2" disabled={!one} onClick={() => run("rename")} />
       <MenuItem icon="trash" label={remote ? "删除" : "删除（移到回收站）"} hint="Del" disabled={!selected.length} onClick={() => run("delete")} />

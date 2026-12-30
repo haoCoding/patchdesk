@@ -112,6 +112,39 @@ pub fn rename(dir: &str, from: &str, to: &str) -> Result<(), AppError> {
     std::fs::rename(&src, &dst).map_err(|e| io_err("改名", &src, e))
 }
 
+/// 在 `dir` 下建一个目录，返回完整路径。
+pub fn mkdir(dir: &str, name: &str) -> Result<String, AppError> {
+    check_local_name(name)?;
+    let path = child(dir, name)?;
+    if path.exists() {
+        return Err(AppError::input(
+            "upload.exists",
+            format!("「{name}」已经存在"),
+        ));
+    }
+    std::fs::create_dir(&path).map_err(|e| io_err("建目录", &path, e))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// 「打开」要的位置：没选就是当前目录。返回 (路径, 是不是目录)。
+pub fn open_target(dir: &str, name: Option<&str>) -> Result<(PathBuf, bool), AppError> {
+    let path = match name {
+        Some(n) => child(dir, n)?,
+        None if dir.is_empty() => {
+            return Err(AppError::input("upload.badPath", "请先进入一个盘或文件夹"))
+        }
+        None => PathBuf::from(dir),
+    };
+    let is_dir = path.is_dir();
+    if !is_dir && !path.exists() {
+        return Err(AppError::input(
+            "upload.gone",
+            format!("{} 已经不存在，请刷新", path.display()),
+        ));
+    }
+    Ok((path, is_dir))
+}
+
 /// 在 `base` 下逐级建子目录（如 2026\2026-12-30），已有的跳过，返回完整路径。
 pub fn ensure_dir(base: &str, parts: &[String]) -> Result<String, AppError> {
     if !Path::new(base).is_absolute() {
@@ -161,6 +194,24 @@ mod tests {
         );
         rename(&d, "a.zip", "c.zip").unwrap();
         assert_eq!(names(list(&d).unwrap()), ["子目录", "b.zip", "c.zip"]);
+        let made = mkdir(&d, "新 目录").unwrap();
+        assert_eq!(Path::new(&made), dir.join("新 目录"));
+        assert_eq!(mkdir(&d, "b.zip").unwrap_err().code, "upload.exists");
+        assert_eq!(mkdir(&d, "CON").unwrap_err().code, "upload.badName");
+        assert_eq!(
+            open_target(&d, Some("新 目录")).unwrap(),
+            (dir.join("新 目录"), true)
+        );
+        assert_eq!(
+            open_target(&d, Some("b.zip")).unwrap(),
+            (dir.join("b.zip"), false)
+        );
+        assert_eq!(open_target(&d, None).unwrap(), (dir.clone(), true));
+        assert_eq!(
+            open_target(&d, Some("没有.zip")).unwrap_err().code,
+            "upload.gone"
+        );
+        std::fs::remove_dir(dir.join("新 目录")).unwrap();
         assert_eq!(
             list(&d).unwrap().parent,
             dir.parent().map(|p| p.to_string_lossy().into_owned())

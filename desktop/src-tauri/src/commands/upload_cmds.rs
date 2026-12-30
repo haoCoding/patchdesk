@@ -192,6 +192,29 @@ pub async fn ftp_local_rename(dir: String, from: String, to: String) -> Result<(
 }
 
 #[tauri::command]
+pub async fn ftp_local_mkdir(dir: String, name: String) -> Result<String, AppError> {
+    blocking(move || local::mkdir(&dir, &name)).await
+}
+
+/// 在资源管理器里打开：目录直接打开，文件打开所在目录并选中它。
+/// 文件不用 open_path：那是 ShellExecute，遇到 exe / bat 会直接运行。
+#[tauri::command]
+pub async fn ftp_local_open(
+    app: tauri::AppHandle,
+    dir: String,
+    name: Option<String>,
+) -> Result<(), AppError> {
+    use tauri_plugin_opener::OpenerExt;
+    let (path, is_dir) = blocking(move || local::open_target(&dir, name.as_deref())).await?;
+    let opened = if is_dir {
+        app.opener().open_path(path.to_string_lossy(), None::<&str>)
+    } else {
+        app.opener().reveal_item_in_dir(&path)
+    };
+    opened.map_err(|e| AppError::env("upload.open", format!("打开 {} 失败：{e}", path.display())))
+}
+
+#[tauri::command]
 pub async fn ftp_local_ensure_dir(base: String, parts: Vec<String>) -> Result<String, AppError> {
     blocking(move || local::ensure_dir(&base, &parts)).await
 }

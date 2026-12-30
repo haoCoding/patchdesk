@@ -14,12 +14,12 @@ import { paneAt, usePaneDrag, type Side } from "../../hooks/usePaneDrag";
 import { releaseErrorText } from "../../lib/release";
 import {
   PROTOCOL_LABEL, datedDir, remoteHome, todayName, ftpLocalEnsureDir, ftpConflicts, ftpCount, ftpDelete, ftpEnqueue, ftpEnsureDir, ftpLocalHome, ftpLocalRename, ftpLocalTrash,
-  ftpMkdir, ftpPickFiles, ftpRename, groupByDir, picksOf, type Conflict, type ConflictPolicy, type Pick, type TransferRequest, type UploadServer,
+  ftpLocalMkdir, ftpLocalOpen, ftpMkdir, ftpPickFiles, ftpRename, childPath, groupByDir, picksOf, type Conflict, type ConflictPolicy, type Pick, type TransferRequest, type UploadServer,
 } from "../../lib/upload";
 
 type Dialog =
   | { kind: "conflict"; req: TransferRequest; conflicts: Conflict[] }
-  | { kind: "name"; side: Side; dir: string; from: string | null }
+  | { kind: "name"; side: Side; dir: string; from: string | null; enter: boolean }
   | { kind: "delete"; side: Side; dir: string; picks: Pick[]; files: number | null };
 
 const other = (side: Side): Side => (side === "local" ? "remote" : "local");
@@ -136,7 +136,10 @@ export function FtpPanes({ server, policy, onNavigate }: {
     if (cmd === "refresh") refresh(side);
     else if (cmd === "transfer") transfer(side);
     else if (cmd === "delete") void askDelete(side);
-    else if (q.data && (cmd === "mkdir" || sel.length === 1)) setDialog({ kind: "name", side, dir: q.data.path, from: cmd === "rename" ? sel[0] : null });
+    else if (!q.data) return;
+    else if (cmd === "open") void ftpLocalOpen(q.data.path, sel.length === 1 ? sel[0] : null).catch(fail);
+    else if (cmd !== "rename") setDialog({ kind: "name", side, dir: q.data.path, from: null, enter: cmd === "mkdirEnter" });
+    else if (sel.length === 1) setDialog({ kind: "name", side, dir: q.data.path, from: sel[0], enter: false });
   };
   const remove = async (d: Extract<Dialog, { kind: "delete" }>) => {
     setDialog(null);
@@ -150,10 +153,11 @@ export function FtpPanes({ server, policy, onNavigate }: {
     refresh(d.side);
   };
   const rename = async (d: Extract<Dialog, { kind: "name" }>, name: string) => {
-    if (d.from === null) await ftpMkdir(server.id, d.dir, name);
+    if (d.from === null) await (d.side === "local" ? ftpLocalMkdir(d.dir, name) : ftpMkdir(server.id, d.dir, name));
     else if (d.side === "local") await ftpLocalRename(d.dir, d.from, name);
     else await ftpRename(server.id, d.dir, d.from, name);
     setDialog(null);
+    if (d.enter) return pane(d.side).go(childPath(d.side, d.dir, name));
     refresh(d.side);
     pane(d.side).setSel([name]);
   };
@@ -200,8 +204,8 @@ export function FtpPanes({ server, policy, onNavigate }: {
       target={dialog.req.direction === "up" ? `上传到${server.name} ${dialog.req.toDir}` : `下载到 ${dialog.req.toDir}`}
       onCancel={() => setDialog(null)}
       onConfirm={(overwrite) => { setDialog(null); void ftpEnqueue(dialog.req, overwrite).catch(fail); }} />}
-    {dialog?.kind === "name" && <NameDialog title={dialog.from === null ? "新建文件夹" : "重命名"}
-      label={dialog.from === null ? `在 ${dialog.dir} 下新建` : "新名字"} initial={dialog.from ?? ""}
+    {dialog?.kind === "name" && <NameDialog title={dialog.from !== null ? "重命名" : dialog.enter ? "创建目录并进入" : "创建目录"}
+      label={dialog.from === null ? `在 ${dialog.dir} 下创建` : "新名字"} initial={dialog.from ?? ""}
       onCancel={() => setDialog(null)} onSubmit={(name) => rename(dialog, name)} />}
     <ConfirmDialog open={dialog?.kind === "delete"} variant={dialog?.kind === "delete" && dialog.side === "remote" ? "destructive" : undefined}
       title={dialog?.kind === "delete" ? (dialog.side === "local" ? `把 ${dialog.picks.length} 项移到回收站？` : `删除 ${server.name} 上的 ${dialog.picks.length} 项？`) : ""}

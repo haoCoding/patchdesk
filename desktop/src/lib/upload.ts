@@ -82,6 +82,8 @@ export const ftpLocalHome = () => invoke<string>("ftp_local_home");
 export const ftpLocalList = (path: string) => invoke<Listing>("ftp_local_list", { path });
 export const ftpLocalRename = (dir: string, from: string, to: string) => invoke<void>("ftp_local_rename", { dir, from, to });
 export const ftpLocalTrash = (dir: string, names: string[]) => invoke<void>("ftp_local_trash", { dir, names });
+export const ftpLocalMkdir = (dir: string, name: string) => invoke<string>("ftp_local_mkdir", { dir, name });
+export const ftpLocalOpen = (dir: string, name: string | null) => invoke<void>("ftp_local_open", { dir, name });
 export const ftpLocalEnsureDir = (base: string, parts: string[]) => invoke<string>("ftp_local_ensure_dir", { base, parts });
 
 export const ftpList = (serverId: string, path: string) => invoke<Listing>("ftp_list", { serverId, path });
