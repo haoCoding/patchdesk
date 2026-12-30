@@ -15,7 +15,7 @@ import {
 type Form = Omit<UploadServerInput, "id" | "port" | "password"> & { port: string; password: string };
 
 /**
- * 添加 / 编辑正式环境。密码留空 = 保留已保存的；保存后存进系统密钥库。
+ * 添加 / 编辑 FTP 环境。密码留空 = 保留已保存的；保存后存进系统密钥库。
  * 「测试连接」遇到没确认过的服务器指纹时弹窗核对，信任后记在表单里、随保存写入。
  */
 export function ServerDialog({ server, onClose }: { server: UploadServer | null; onClose: () => void }) {
@@ -65,12 +65,12 @@ export function ServerDialog({ server, onClose }: { server: UploadServer | null;
     <Input type={key === "password" ? "password" : "text"} value={form[key]} spellCheck={false} autoComplete="off" disabled={!!busy}
       inputMode={key === "port" ? "numeric" : undefined} onChange={(e) => change({ [key]: e.target.value })} />
     {hint && <span className="text-xs text-muted-foreground">{hint}</span>}</label>;
-  const title = server ? "编辑正式环境" : "添加正式环境";
+  const title = server ? "编辑 FTP" : "添加 FTP";
   // 点遮罩不关：填到一半点偏了会丢掉表单（含密码）
   return <Modal open closeOnOverlay={false} onClose={busy ? () => {} : onClose} ariaLabel={title} className="modal-surface rounded-2xl">
     <div className="flex max-h-[90vh] w-[min(480px,92vw)] flex-col gap-3 overflow-y-auto p-5">
       <h2 className="text-base font-medium">{title}</h2>
-      {field("name", "名称", "如「正式」")}
+      {field("name", "名称", "如「生产」，显示在 FTP 页的页签上")}
       <div className="flex items-center justify-between text-sm">协议
         <SettingsChoice label="协议" value={form.protocol} disabled={!!busy}
           options={[{ value: "ftp", label: "FTP" }, { value: "ftps", label: "FTPS" }, { value: "sftp", label: "SFTP" }]}
@@ -84,7 +84,7 @@ export function ServerDialog({ server, onClose }: { server: UploadServer | null;
       <div className="grid grid-cols-[1fr_96px] gap-2">{field("host", "主机")}{field("port", "端口")}</div>
       {field("user", "用户名")}
       {field("password", "密码", `${server?.hasPassword ? "留空 = 保留已保存的密码；" : ""}保存后存入系统密钥库，不写进配置文件`)}
-      {field("root", "上传根目录", `实际上传到「根目录/年/月日」，如 ${form.root.replace(/\/+$/, "")}/2026/1229/`)}
+      {field("root", "默认目录", "打开这个 FTP 时右栏先进入的目录")}
       {form.protocol !== "sftp" && <div className="flex items-center justify-between text-sm">文件名编码
         <SettingsChoice label="文件名编码" value={form.encoding} disabled={!!busy}
           options={[{ value: "auto", label: "自动" }, { value: "utf8", label: "UTF-8" }, { value: "gbk", label: "GBK" }]}

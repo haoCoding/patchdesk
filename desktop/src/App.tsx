@@ -21,8 +21,8 @@ import { ReleaseTab } from "./components/release/ReleaseTab";
 import { RecentTab } from "./components/release/RecentTab";
 import { WaitBanner } from "./components/release/WaitBanner";
 import { useReleaseEvents } from "./hooks/useRelease";
-import { UploadTab } from "./components/upload/UploadTab";
-import { useUploadEvents } from "./hooks/useUpload";
+import { FtpTab } from "./components/upload/FtpTab";
+import { useFtpEvents } from "./hooks/useUpload";
 
 // 非首屏 Tab 懒加载：减小首屏 JS，切到对应 Tab 时才加载（fallback 用骨架屏）。
 // 业务页照此模式追加：lazy(() => import("./components/tabs/XxxTab").then(m => ({ default: m.XxxTab })))
@@ -36,7 +36,7 @@ const versions = CHANGELOG.map((entry) => entry.version);
 export default function App() {
   useAppHiddenFlag();
   useReleaseEvents();
-  useUploadEvents();
+  useFtpEvents();
   // 窗口尺寸持久化：启动恢复上次尺寸 + resize 防抖落盘（纯前端方案）
   useWindowSizePersistence();
   const [route, setRoute] = useState<{ tab: string; anchor?: string }>({ tab: "release" });
@@ -97,7 +97,7 @@ export default function App() {
               {route.tab === "settings"
                 ? <SettingsTab route={route} platform={status?.platform} onReadHistory={readHistory} />
                 : route.tab === "recent" ? <RecentTab onNavigate={navigate} />
-                : route.tab === "upload" ? <UploadTab onNavigate={navigate} />
+                : route.tab === "upload" ? <FtpTab onNavigate={navigate} />
                 : <ReleaseTab onNavigate={navigate} />}
             </Suspense>
           </ErrorBoundary>

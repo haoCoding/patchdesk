@@ -1,48 +1,35 @@
 import { describe, expect, it } from "vitest";
-import { dateDir, formatSize, progressText, retryItems, startItems, taskPaths, type UploadItem, type UploadTask } from "./upload";
+import { clickSelect, groupByDir, picksOf, transferText, type Transfer } from "./upload";
 
-const item = (path: string, patch: Partial<UploadItem> = {}): UploadItem => ({
-  path, file: path.split("\\").pop()!, action: "upload", phase: "ok", sent: 0, total: 0, msg: "", ...patch,
-});
+describe("FTP", () => {
+  const names = ["旧版本", "a.zip", "b.zip", "c.zip"];
 
-describe("正式上传", () => {
-  it("日期目录是「年/月日」，月日补零", () => {
-    expect(dateDir(new Date(2026, 11, 29))).toBe("2026/1229");
-    expect(dateDir(new Date(2027, 0, 5))).toBe("2027/0105");
+  it("点击选择：普通只选一项，Ctrl 切换，Shift 按锚点选范围", () => {
+    expect(clickSelect(names, ["a.zip"], 2, 1, { ctrl: false, shift: false })).toEqual(["b.zip"]);
+    expect(clickSelect(names, ["a.zip"], 2, 1, { ctrl: true, shift: false })).toEqual(["a.zip", "b.zip"]);
+    expect(clickSelect(names, ["a.zip", "b.zip"], 1, 1, { ctrl: true, shift: false })).toEqual(["b.zip"]);
+    expect(clickSelect(names, [], 3, 1, { ctrl: false, shift: true })).toEqual(["a.zip", "b.zip", "c.zip"]);
+    expect(clickSelect(names, [], 0, 2, { ctrl: false, shift: true })).toEqual(["旧版本", "a.zip", "b.zip"]);
   });
 
-  it("有同名的按选择，没选的一律跳过，没同名的普通上传", () => {
-    const paths = ["D:\\p\\a.zip", "D:\\p\\b.zip"];
-    const conflicts = [
-      { serverId: "s1", server: "正式A", file: "a.zip", size: 1, modified: null },
-      { serverId: "s2", server: "正式B", file: "b.zip", size: 1, modified: null },
-    ];
-    expect(startItems(["s1", "s2"], paths, conflicts, { "s1\na.zip": "overwrite" })).toEqual([
-      { serverId: "s1", path: paths[0], action: "overwrite" },
-      { serverId: "s1", path: paths[1], action: "upload" },
-      { serverId: "s2", path: paths[0], action: "upload" },
-      { serverId: "s2", path: paths[1], action: "skip" },
+  it("选中项按列表顺序，带上是不是文件夹，不在列表里的丢掉", () => {
+    const entries = names.map((name, i) => ({ name, isDir: i === 0, size: 0, modified: null }));
+    expect(picksOf(entries, ["b.zip", "旧版本", "gone.zip"])).toEqual([{ name: "旧版本", isDir: true }, { name: "b.zip", isDir: false }]);
+  });
+
+  it("拖进来的路径按目录分组，盘符根目录带反斜杠", () => {
+    expect(groupByDir(["D:\\补丁\\a.zip", "D:\\补丁\\旧版本", "D:\\b.zip", "/home/u/c.zip"])).toEqual([
+      { dir: "D:\\补丁", names: ["a.zip", "旧版本"] },
+      { dir: "D:\\", names: ["b.zip"] },
+      { dir: "/home/u", names: ["c.zip"] },
     ]);
   });
 
-  it("重传只拿失败和取消的，沿用当时的选择；文件列表去重", () => {
-    const task: UploadTask = {
-      id: 1, dateDir: "2026/1229", finished: true, cancelled: false,
-      servers: [
-        { serverId: "s1", name: "正式A", dir: "/patch/2026/1229", items: [item("D:\\a.zip"), item("D:\\b.zip", { phase: "failed", action: "overwrite" })] },
-        { serverId: "s2", name: "正式B", dir: "/patch/2026/1229", items: [item("D:\\a.zip", { phase: "cancelled" }), item("D:\\b.zip", { phase: "skipped", action: "skip" })] },
-      ],
-    };
-    expect(retryItems(task)).toEqual([
-      { serverId: "s1", path: "D:\\b.zip", action: "overwrite" },
-      { serverId: "s2", path: "D:\\a.zip", action: "upload" },
-    ]);
-    expect(taskPaths(task)).toEqual(["D:\\a.zip", "D:\\b.zip"]);
-  });
-
-  it("进度文字与大小", () => {
-    expect(progressText("正式A", item("a.zip", { phase: "uploading", sent: 512 * 1024, total: 2 * 1024 * 1024 }))).toBe("正式A 25%（512 KB/2.0 MB）");
-    expect(progressText("正式B", item("a.zip", { phase: "waiting" }))).toBe("正式B 等待");
-    expect(formatSize(100)).toBe("1 KB");
+  it("传输状态：文件夹显示个数和百分比，单个文件显示大小", () => {
+    const t: Transfer = { id: 1, serverId: "s", server: "生产A", direction: "up", name: "旧版本", isDir: true, toDir: "/patch",
+      phase: "running", filesDone: 5, filesTotal: 12, skipped: 0, sent: 41, total: 100, msg: "" };
+    expect(transferText(t)).toBe("5/12 · 41%");
+    expect(transferText({ ...t, filesTotal: 1, sent: 512 * 1024, total: 2 * 1024 * 1024 })).toBe("25%（512 KB/2.0 MB）");
+    expect(transferText({ ...t, phase: "failed", msg: "553" })).toBe("失败：553");
   });
 });

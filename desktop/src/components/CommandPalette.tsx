@@ -9,10 +9,10 @@ import { Modal } from "./ui/Modal";
 const entries = [
   { id: "page:release", label: "发版", keywords: "提交 补丁 zip patch" },
   { id: "page:recent", label: "最近发版", keywords: "发版单 重启 recent" },
-  { id: "page:upload", label: "正式上传", keywords: "ftp sftp ftps 生产 上线" },
+  { id: "page:upload", label: "FTP", keywords: "ftp sftp ftps 上传 下载 远程目录" },
   { id: "general", label: "设置", keywords: "settings 偏好 常规" },
   { id: "release-envs", label: "发版环境", section: "发版", keywords: "服务地址 密钥 用户编码" },
-  { id: "upload-servers", label: "正式环境", section: "正式上传", keywords: "ftp sftp ftps 服务器 指纹" },
+  { id: "upload-servers", label: "FTP 环境", section: "FTP", keywords: "ftp sftp ftps 服务器 指纹 同名文件" },
   { id: "autostart", label: "开机自启", section: "常规", keywords: "启动 autostart" },
   { id: "release", label: "关窗时释放界面内存", section: "常规", keywords: "关闭 隐藏 托盘" },
   { id: "style", label: "界面风格", section: "外观", keywords: "经典 柔光玻璃 外观" },

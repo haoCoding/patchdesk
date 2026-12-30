@@ -1,0 +1,153 @@
+//! 左栏的本地目录：列目录、改名、删除（进回收站，误删还能找回）。
+//!
+//! 空路径在 Windows 上表示「此电脑」：列出各个盘符，在 `D:\` 再往上就到这里。
+
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use super::paths::{check_local_name, check_name};
+use super::remote::{sort_entries, unix_secs, Entry};
+use crate::release::error::AppError;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Listing {
+    /// 规整后的当前目录；前端之后的操作都用它，不用输入框里的文字。
+    pub path: String,
+    /// 上级目录，已到顶层是 `None`。
+    pub parent: Option<String>,
+    pub entries: Vec<Entry>,
+}
+
+pub fn home() -> String {
+    std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default()
+}
+
+fn io_err(what: &str, path: &Path, e: std::io::Error) -> AppError {
+    AppError::io(&format!("{what} {}", path.display()), e)
+}
+
+pub fn list(path: &str) -> Result<Listing, AppError> {
+    if path.is_empty() && cfg!(windows) {
+        return Ok(drives());
+    }
+    let dir = PathBuf::from(if path.is_empty() { "/" } else { path });
+    let read = std::fs::read_dir(&dir).map_err(|e| io_err("打开目录", &dir, e))?;
+    let mut entries = Vec::new();
+    for item in read.flatten() {
+        // 个别项读不了属性（没权限、正被占用）只跳过它，不能让整个目录报错
+        let Ok(meta) = item.metadata() else { continue };
+        if hidden(&meta) {
+            continue;
+        }
+        entries.push(Entry {
+            name: item.file_name().to_string_lossy().into_owned(),
+            is_dir: meta.is_dir(),
+            size: if meta.is_dir() { 0 } else { meta.len() },
+            modified: meta.modified().ok().and_then(unix_secs),
+        });
+    }
+    sort_entries(&mut entries);
+    let parent = match dir.parent() {
+        Some(p) => Some(p.to_string_lossy().into_owned()),
+        None if cfg!(windows) => Some(String::new()),
+        None => None,
+    };
+    Ok(Listing {
+        path: dir.to_string_lossy().into_owned(),
+        parent,
+        entries,
+    })
+}
+
+#[cfg(windows)]
+fn hidden(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const HIDDEN: u32 = 0x2;
+    meta.file_attributes() & HIDDEN != 0
+}
+
+#[cfg(not(windows))]
+fn hidden(_: &std::fs::Metadata) -> bool {
+    false
+}
+
+fn drives() -> Listing {
+    let entries = (b'A'..=b'Z')
+        .map(|c| format!("{}:\\", c as char))
+        .filter(|d| Path::new(d).exists())
+        .map(|name| Entry {
+            name,
+            is_dir: true,
+            size: 0,
+            modified: None,
+        })
+        .collect();
+    Listing {
+        path: String::new(),
+        parent: None,
+        entries,
+    }
+}
+
+fn child(dir: &str, name: &str) -> Result<PathBuf, AppError> {
+    check_name(name)?;
+    if dir.is_empty() {
+        return Err(AppError::input("upload.badPath", "请先进入一个盘或文件夹"));
+    }
+    Ok(Path::new(dir).join(name))
+}
+
+pub fn rename(dir: &str, from: &str, to: &str) -> Result<(), AppError> {
+    check_local_name(to)?;
+    let (src, dst) = (child(dir, from)?, child(dir, to)?);
+    // std::fs::rename 会直接盖掉同名文件；只改大小写时 Windows 上 exists 也是 true，放行
+    if dst.exists() && !from.eq_ignore_ascii_case(to) {
+        return Err(AppError::input(
+            "upload.exists",
+            format!("「{to}」已经存在"),
+        ));
+    }
+    std::fs::rename(&src, &dst).map_err(|e| io_err("改名", &src, e))
+}
+
+pub fn trash(dir: &str, names: &[String]) -> Result<(), AppError> {
+    let paths = names
+        .iter()
+        .map(|n| child(dir, n))
+        .collect::<Result<Vec<_>, _>>()?;
+    trash::delete_all(&paths)
+        .map_err(|e| AppError::env("upload.trash", format!("移到回收站失败：{e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 列目录_文件夹在前_改名不盖同名() {
+        let dir = std::env::temp_dir().join(format!("patchdesk-local-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("子目录")).unwrap();
+        std::fs::write(dir.join("b.zip"), b"PK").unwrap();
+        std::fs::write(dir.join("a.zip"), b"PK").unwrap();
+        let d = dir.to_string_lossy().into_owned();
+        let names = |l: Listing| l.entries.into_iter().map(|e| e.name).collect::<Vec<_>>();
+        assert_eq!(names(list(&d).unwrap()), ["子目录", "a.zip", "b.zip"]);
+        assert_eq!(
+            rename(&d, "a.zip", "b.zip").unwrap_err().code,
+            "upload.exists"
+        );
+        assert_eq!(
+            rename(&d, "a.zip", "../x.zip").unwrap_err().code,
+            "upload.badName"
+        );
+        rename(&d, "a.zip", "c.zip").unwrap();
+        assert_eq!(names(list(&d).unwrap()), ["子目录", "b.zip", "c.zip"]);
+        assert_eq!(
+            list(&d).unwrap().parent,
+            dir.parent().map(|p| p.to_string_lossy().into_owned())
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

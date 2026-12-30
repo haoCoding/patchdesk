@@ -1,0 +1,962 @@
+//! 传输队列：上传、下载每个选中项排一项，一个后台线程依次执行，传输中可以接着追加。
+//!
+//! 和发版任务一样由后端持有：「关窗时释放界面内存」会销毁 WebView，进度只在 React 里就会丢。
+//!
+//! 文件先传成 `名字.uploading` / `名字.downloading`，核对大小后再改名：传到一半断了，
+//! 目标位置也不会出现半截的同名文件。每一项单独连一次，不占浏览用的连接。
+
+use std::collections::{HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter};
+
+use super::paths::{check_local_name, check_name, join};
+use super::remote::{self, walk, Remote};
+use super::store::{ConflictPolicy, ServerConfig};
+use crate::release::error::AppError;
+
+pub const EVENT: &str = "ftp:transfers";
+/// 进度事件最多这么频繁：一个 64KB 块发一次会把前端刷爆。
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Direction {
+    Up,
+    Down,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Phase {
+    Waiting,
+    Running,
+    Ok,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Transfer {
+    pub id: u64,
+    pub server_id: String,
+    pub server: String,
+    pub direction: Direction,
+    pub name: String,
+    pub is_dir: bool,
+    pub to_dir: String,
+    pub phase: Phase,
+    pub files_done: usize,
+    pub files_total: usize,
+    pub skipped: usize,
+    pub sent: u64,
+    pub total: u64,
+    pub msg: String,
+}
+
+/// 选中的一项。远程项是不是文件夹以列表为准（FTP 单查一个路径分不出来），前端传过来。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pick {
+    pub name: String,
+    pub is_dir: bool,
+}
+
+/// 目标已有同名文件时怎么办：「询问」= 只覆盖用户在弹窗里选了覆盖的（相对目标目录的路径），
+/// 传输时才新出现的同名一律跳过。
+#[derive(Debug, Clone, Default)]
+pub struct Rule {
+    pub policy: ConflictPolicy,
+    pub overwrite: HashSet<String>,
+}
+
+impl Rule {
+    fn allows(&self, rel: &str) -> bool {
+        match self.policy {
+            ConflictPolicy::Overwrite => true,
+            ConflictPolicy::Skip => false,
+            ConflictPolicy::Ask => self.overwrite.contains(rel),
+        }
+    }
+}
+
+pub struct Job {
+    pub server: ServerConfig,
+    pub password: String,
+    pub direction: Direction,
+    pub from_dir: String,
+    pub pick: Pick,
+    pub to_dir: String,
+    pub rule: Rule,
+}
+
+/// 队列变化通知到哪里：应用里是前端事件 + 桌面通知，测试里什么也不做。
+pub trait Sink: Send + Sync {
+    fn changed(&self, items: &[Transfer]);
+    fn finished(&self, summary: &str);
+}
+
+impl Sink for AppHandle {
+    fn changed(&self, items: &[Transfer]) {
+        if let Err(e) = self.emit(EVENT, items) {
+            log::warn!("推送传输进度失败：{e}");
+        }
+    }
+    fn finished(&self, summary: &str) {
+        crate::notify::toast_if_away(self, summary);
+    }
+}
+
+struct Queue {
+    items: Vec<Transfer>,
+    jobs: VecDeque<(u64, Job)>,
+    running: bool,
+    seq: u64,
+    /// 这一轮（从队列开始跑到跑空）的结果，给桌面通知用。
+    ok: usize,
+    failed: usize,
+}
+
+static QUEUE: Mutex<Queue> = Mutex::new(Queue {
+    items: Vec::new(),
+    jobs: VecDeque::new(),
+    running: false,
+    seq: 0,
+    ok: 0,
+    failed: 0,
+});
+/// 要中止的那一项（正在跑的）。按 id 而不是全局开关：取消后马上追加的不能被误伤。
+static CANCEL: AtomicU64 = AtomicU64::new(0);
+
+fn queue() -> MutexGuard<'static, Queue> {
+    QUEUE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn snapshot() -> Vec<Transfer> {
+    queue().items.clone()
+}
+
+fn update(sink: &dyn Sink, id: u64, f: impl FnOnce(&mut Transfer)) {
+    let items = {
+        let mut q = queue();
+        let Some(t) = q.items.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        f(t);
+        q.items.clone()
+    };
+    sink.changed(&items);
+}
+
+/// 加入队列，队列没在跑就启动后台线程。判断「在不在跑」和追加在同一把锁里，
+/// 不会出现线程刚退出、新加的项没人跑。
+pub fn enqueue(sink: Arc<dyn Sink>, jobs: Vec<Job>) -> Vec<Transfer> {
+    let (items, start) = {
+        let mut q = queue();
+        for job in jobs {
+            q.seq += 1;
+            let id = q.seq;
+            q.items.push(Transfer {
+                id,
+                server_id: job.server.id.clone(),
+                server: job.server.name.clone(),
+                direction: job.direction,
+                name: job.pick.name.clone(),
+                is_dir: job.pick.is_dir,
+                to_dir: job.to_dir.clone(),
+                phase: Phase::Waiting,
+                files_done: 0,
+                files_total: 0,
+                skipped: 0,
+                sent: 0,
+                total: 0,
+                msg: String::new(),
+            });
+            q.jobs.push_back((id, job));
+        }
+        let start = !q.running;
+        q.running = true;
+        (q.items.clone(), start)
+    };
+    sink.changed(&items);
+    if start {
+        let sink = sink.clone();
+        std::thread::spawn(move || worker(&*sink));
+    }
+    items
+}
+
+/// 全部取消：排队的直接标成已取消，正在传的中止并删掉临时文件，已传完的不动。
+pub fn cancel(sink: &dyn Sink) {
+    let items = {
+        let mut q = queue();
+        q.jobs.clear();
+        for t in &mut q.items {
+            match t.phase {
+                Phase::Waiting => {
+                    t.phase = Phase::Cancelled;
+                    t.msg = "已取消，没有传".into();
+                }
+                Phase::Running => CANCEL.store(t.id, Ordering::SeqCst),
+                _ => {}
+            }
+        }
+        q.items.clone()
+    };
+    sink.changed(&items);
+}
+
+/// 清除已结束的项，排队和正在传的留着。
+pub fn clear(sink: &dyn Sink) {
+    let items = {
+        let mut q = queue();
+        q.items
+            .retain(|t| matches!(t.phase, Phase::Waiting | Phase::Running));
+        q.items.clone()
+    };
+    sink.changed(&items);
+}
+
+fn worker(sink: &dyn Sink) {
+    loop {
+        let next = {
+            let mut q = queue();
+            match q.jobs.pop_front() {
+                Some((id, job)) => {
+                    if let Some(t) = q.items.iter_mut().find(|t| t.id == id) {
+                        t.phase = Phase::Running;
+                    }
+                    Some((id, job))
+                }
+                None => {
+                    q.running = false;
+                    let (ok, failed) = (std::mem::take(&mut q.ok), std::mem::take(&mut q.failed));
+                    drop(q);
+                    if ok + failed > 0 {
+                        sink.finished(&summary(ok, failed));
+                    }
+                    None
+                }
+            }
+        };
+        let Some((id, job)) = next else { return };
+        update(sink, id, |_| {});
+        let mut last = Instant::now();
+        let result = remote::open(&job.server, &job.password).and_then(|mut r| {
+            let mut on = |ev: Ev| {
+                match ev {
+                    Ev::Totals(files, bytes) => {
+                        update(sink, id, |t| (t.files_total, t.total) = (files, bytes))
+                    }
+                    Ev::Sent(sent) if last.elapsed() >= PROGRESS_EVERY => {
+                        last = Instant::now();
+                        update(sink, id, |t| t.sent = sent);
+                    }
+                    Ev::Sent(_) => {}
+                    Ev::FileDone { skipped } => update(sink, id, |t| {
+                        t.files_done += 1;
+                        t.skipped += usize::from(skipped);
+                    }),
+                }
+                CANCEL.load(Ordering::SeqCst) != id
+            };
+            match job.direction {
+                Direction::Up => run_up(&mut *r, &job, &mut on),
+                Direction::Down => run_down(&mut *r, &job, &mut on),
+            }
+        });
+        let ok = result.is_ok();
+        update(sink, id, |t| match result {
+            Ok(()) => {
+                t.phase = Phase::Ok;
+                t.sent = t.total;
+                t.msg = if t.skipped > 0 {
+                    format!("完成，{} 个同名文件已跳过", t.skipped)
+                } else {
+                    "已完成".into()
+                };
+            }
+            Err(e) if e.code == "upload.cancelled" => {
+                t.phase = Phase::Cancelled;
+                t.msg = "已取消，临时文件已删除".into();
+            }
+            Err(e) => {
+                t.phase = Phase::Failed;
+                t.msg = if t.files_total > 1 {
+                    format!("{}（已完成 {}/{}）", e.detail, t.files_done, t.files_total)
+                } else {
+                    e.detail
+                };
+            }
+        });
+        let mut q = queue();
+        if ok {
+            q.ok += 1;
+        } else {
+            q.failed += 1;
+        }
+    }
+}
+
+fn summary(ok: usize, failed: usize) -> String {
+    match (ok, failed) {
+        (_, 0) => format!("FTP 传输结束：{ok} 项完成"),
+        (0, _) => format!("FTP 传输结束：{failed} 项失败或已取消"),
+        _ => format!("FTP 传输结束：{ok} 项完成，{failed} 项失败或已取消"),
+    }
+}
+
+/// 执行一项时报给队列的进展。`Sent` 是这一项累计的字节数。回调返回 `false` = 要取消。
+enum Ev {
+    Totals(usize, u64),
+    Sent(u64),
+    FileDone { skipped: bool },
+}
+
+/// 一项展开后的内容：要建的目录（先父后子）和要传的文件 `(相对路径, 源路径, 大小)`。
+/// 相对路径以选中项的名字开头，用 `/` 连接，和同名弹窗里的一致。
+#[derive(Debug, Default)]
+pub struct Plan {
+    pub dirs: Vec<String>,
+    pub files: Vec<(String, String, u64)>,
+}
+
+impl Plan {
+    fn bytes(&self) -> u64 {
+        self.files.iter().map(|f| f.2).sum()
+    }
+}
+
+pub fn plan_up(from_dir: &str, name: &str) -> Result<Plan, AppError> {
+    fn go(dir: &Path, prefix: &str, plan: &mut Plan) -> Result<(), AppError> {
+        let read = std::fs::read_dir(dir)
+            .map_err(|e| AppError::io(&format!("读取文件夹 {}", dir.display()), e))?;
+        let mut entries: Vec<_> = read.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let rel = format!("{prefix}/{}", e.file_name().to_string_lossy());
+            // 不跟符号链接和目录联接：可能指回上级，递归停不下来
+            let Ok(kind) = e.file_type() else { continue };
+            if kind.is_dir() {
+                plan.dirs.push(rel.clone());
+                go(&e.path(), &rel, plan)?;
+            } else if kind.is_file() {
+                let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+                plan.files
+                    .push((rel, e.path().to_string_lossy().into_owned(), size));
+            }
+        }
+        Ok(())
+    }
+    check_name(name)?;
+    let src = Path::new(from_dir).join(name);
+    let meta =
+        std::fs::metadata(&src).map_err(|e| AppError::io(&format!("读取 {}", src.display()), e))?;
+    let mut plan = Plan::default();
+    if meta.is_dir() {
+        plan.dirs.push(name.to_string());
+        go(&src, name, &mut plan)?;
+    } else {
+        plan.files.push((
+            name.to_string(),
+            src.to_string_lossy().into_owned(),
+            meta.len(),
+        ));
+    }
+    Ok(plan)
+}
+
+/// 下载的名字来自服务器，不可信：每一级都要能当 Windows 文件名，否则整项失败。
+pub fn plan_down(r: &mut dyn Remote, from_dir: &str, pick: &Pick) -> Result<Plan, AppError> {
+    check_local_name(&pick.name)?;
+    let src = join(from_dir, &pick.name);
+    let mut plan = Plan::default();
+    if pick.is_dir {
+        let tree = walk(r, &src)?;
+        plan.dirs.push(pick.name.clone());
+        for d in tree.dirs {
+            plan.dirs.push(format!("{}/{d}", pick.name));
+        }
+        for (rel, e) in tree.files {
+            plan.files
+                .push((format!("{}/{rel}", pick.name), join(&src, &rel), e.size));
+        }
+    } else {
+        let st = r
+            .stat(&src)?
+            .ok_or_else(|| AppError::data("upload.remote", format!("服务器上已经没有 {src}")))?;
+        plan.files.push((pick.name.clone(), src, st.size));
+    }
+    for rel in plan.dirs.iter().chain(plan.files.iter().map(|f| &f.0)) {
+        rel.split('/').try_for_each(check_local_name)?;
+    }
+    Ok(plan)
+}
+
+fn local_target(dir: &str, rel: &str) -> PathBuf {
+    rel.split('/')
+        .fold(PathBuf::from(dir), |p, part| p.join(part))
+}
+
+fn run_up(r: &mut dyn Remote, job: &Job, on: &mut dyn FnMut(Ev) -> bool) -> Result<(), AppError> {
+    let plan = plan_up(&job.from_dir, &job.pick.name)?;
+    on(Ev::Totals(plan.files.len(), plan.bytes()));
+    for d in &plan.dirs {
+        let path = join(&job.to_dir, d);
+        if !r.dir_exists(&path)? {
+            r.make_dir(&path)?;
+        }
+    }
+    let mut base = 0;
+    for (rel, src, size) in &plan.files {
+        let target = join(&job.to_dir, rel);
+        let exists = r.stat(&target)?.is_some();
+        let done = if exists && !job.rule.allows(rel) {
+            false
+        } else {
+            let action = if exists {
+                Action::Overwrite
+            } else {
+                Action::Upload
+            };
+            upload_one(r, src, *size, &target, action, &mut |sent| {
+                on(Ev::Sent(base + sent))
+            })?
+        };
+        base += size;
+        on(Ev::FileDone { skipped: !done });
+    }
+    Ok(())
+}
+
+fn run_down(r: &mut dyn Remote, job: &Job, on: &mut dyn FnMut(Ev) -> bool) -> Result<(), AppError> {
+    let plan = plan_down(r, &job.from_dir, &job.pick)?;
+    on(Ev::Totals(plan.files.len(), plan.bytes()));
+    for d in &plan.dirs {
+        let path = local_target(&job.to_dir, d);
+        std::fs::create_dir_all(&path)
+            .map_err(|e| AppError::io(&format!("建文件夹 {}", path.display()), e))?;
+    }
+    let mut base = 0;
+    for (rel, src, size) in &plan.files {
+        let target = local_target(&job.to_dir, rel);
+        if target.is_dir() {
+            return Err(AppError::input(
+                "upload.exists",
+                format!("本地已有同名文件夹 {}，不会用文件盖掉它", target.display()),
+            ));
+        }
+        let exists = target.exists();
+        let done = if exists && !job.rule.allows(rel) {
+            false
+        } else {
+            download_one(r, src, *size, &target, exists, &mut |got| {
+                on(Ev::Sent(base + got))
+            })?
+        };
+        base += size;
+        on(Ev::FileDone { skipped: !done });
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Upload,
+    /// 目标已有同名文件，允许覆盖。
+    Overwrite,
+}
+
+/// 传一个文件。返回 `false` = 传完后发现服务器上已有同名文件且没选覆盖，已丢弃本次上传。
+fn upload_one(
+    r: &mut dyn Remote,
+    path: &str,
+    total: u64,
+    target: &str,
+    action: Action,
+    progress: &mut dyn FnMut(u64) -> bool,
+) -> Result<bool, AppError> {
+    let temp = format!("{target}.uploading");
+    let mut file =
+        std::fs::File::open(path).map_err(|e| AppError::io(&format!("读取 {path}"), e))?;
+    if let Err(e) = r.put(&temp, &mut file, progress) {
+        let _ = r.remove(&temp);
+        return Err(e);
+    }
+    match r.stat(&temp)? {
+        Some(st) if st.size == total => {}
+        other => {
+            let _ = r.remove(&temp);
+            let got = other.map_or("没找到".to_string(), |st| format!("{} 字节", st.size));
+            return Err(AppError::data(
+                "upload.sizeMismatch",
+                format!("传完后核对大小不一致：本地 {total} 字节，服务器上 {got}，已丢弃"),
+            ));
+        }
+    }
+    if r.stat(target)?.is_some() {
+        if action != Action::Overwrite {
+            r.remove(&temp)?;
+            return Ok(false);
+        }
+        // 新文件已完整传到临时名下才删旧的：SFTP 和不少 FTP 服务器不允许改名盖掉已有文件。
+        // 目标是目录时这里会删失败并报错，不会动目录。
+        r.remove(target)?;
+    }
+    r.rename(&temp, target).map_err(|e| {
+        AppError::data(
+            "upload.rename",
+            format!("{}；新文件在 {temp}，请到服务器上手工改名", e.detail),
+        )
+    })?;
+    Ok(true)
+}
+
+/// 下载一个文件，和上传对称：先写 `.downloading`，核对大小再改名。
+/// 返回 `false` = 下载期间本地出现了同名文件且没选覆盖。
+fn download_one(
+    r: &mut dyn Remote,
+    path: &str,
+    total: u64,
+    target: &Path,
+    overwrite: bool,
+    progress: &mut dyn FnMut(u64) -> bool,
+) -> Result<bool, AppError> {
+    let mut temp = target.as_os_str().to_owned();
+    temp.push(".downloading");
+    let temp = PathBuf::from(temp);
+    let io = |what: &str, e| AppError::io(&format!("{what} {}", temp.display()), e);
+    let mut file = std::fs::File::create(&temp).map_err(|e| io("写入", e))?;
+    let got = r.get(path, &mut file, progress);
+    drop(file);
+    let discard = |e: AppError| {
+        let _ = std::fs::remove_file(&temp);
+        Err(e)
+    };
+    if let Err(e) = got {
+        return discard(e);
+    }
+    let size = std::fs::metadata(&temp).map_err(|e| io("读取", e))?.len();
+    if size != total {
+        return discard(AppError::data(
+            "upload.sizeMismatch",
+            format!("下载后核对大小不一致：服务器上 {total} 字节，收到 {size} 字节，已丢弃"),
+        ));
+    }
+    if target.exists() && !overwrite {
+        let _ = std::fs::remove_file(&temp);
+        return Ok(false);
+    }
+    // 本地改名会直接替换已有文件（Windows 上也是）
+    std::fs::rename(&temp, target).map_err(|e| io("改名", e))?;
+    Ok(true)
+}
+
+/// 同名弹窗里的一行。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Conflict {
+    /// 相对目标目录的路径，选了覆盖就原样传回来。
+    pub rel: String,
+    pub size: u64,
+    pub existing_size: u64,
+    pub existing_modified: Option<i64>,
+}
+
+/// 查同名（设置为「询问」时传输前调用）。`r` 是浏览用的连接。
+pub fn conflicts(
+    r: &mut dyn Remote,
+    direction: Direction,
+    from_dir: &str,
+    picks: &[Pick],
+    to_dir: &str,
+) -> Result<Vec<Conflict>, AppError> {
+    let mut out = Vec::new();
+    for pick in picks {
+        match direction {
+            Direction::Up => {
+                for (rel, _, size) in plan_up(from_dir, &pick.name)?.files {
+                    if let Some(st) = r.stat(&join(to_dir, &rel))? {
+                        out.push(Conflict {
+                            rel,
+                            size,
+                            existing_size: st.size,
+                            existing_modified: st.modified,
+                        });
+                    }
+                }
+            }
+            Direction::Down => {
+                for (rel, _, size) in plan_down(r, from_dir, pick)?.files {
+                    if let Ok(m) = std::fs::metadata(local_target(to_dir, &rel)) {
+                        out.push(Conflict {
+                            rel,
+                            size,
+                            existing_size: m.len(),
+                            existing_modified: m.modified().ok().and_then(remote::unix_secs),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::upload::remote::{cancelled, Entry, Stat};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::io::{Read, Write};
+
+    /// 内存里的服务器。`fail_put_after` 模拟传到一半断线。
+    #[derive(Default)]
+    struct Mem {
+        files: BTreeMap<String, Vec<u8>>,
+        dirs: BTreeSet<String>,
+        fail_put_after: Option<usize>,
+    }
+
+    fn parent_of(p: &str) -> &str {
+        match p.rfind('/') {
+            Some(0) => "/",
+            Some(i) => &p[..i],
+            None => "",
+        }
+    }
+
+    impl Remote for Mem {
+        fn dir_exists(&mut self, p: &str) -> Result<bool, AppError> {
+            Ok(p == "/" || self.dirs.contains(p))
+        }
+        fn make_dir(&mut self, p: &str) -> Result<(), AppError> {
+            self.dirs.insert(p.into());
+            Ok(())
+        }
+        fn list(&mut self, dir: &str) -> Result<Vec<Entry>, AppError> {
+            let mut out: Vec<Entry> = self
+                .dirs
+                .iter()
+                .filter(|d| parent_of(d) == dir)
+                .map(|d| Entry {
+                    name: d.rsplit('/').next().unwrap().into(),
+                    is_dir: true,
+                    size: 0,
+                    modified: None,
+                })
+                .chain(
+                    self.files
+                        .iter()
+                        .filter(|(f, _)| parent_of(f) == dir)
+                        .map(|(f, d)| Entry {
+                            name: f.rsplit('/').next().unwrap().into(),
+                            is_dir: false,
+                            size: d.len() as u64,
+                            modified: None,
+                        }),
+                )
+                .collect();
+            remote::sort_entries(&mut out);
+            Ok(out)
+        }
+        fn stat(&mut self, p: &str) -> Result<Option<Stat>, AppError> {
+            Ok(self.files.get(p).map(|d| Stat {
+                size: d.len() as u64,
+                modified: None,
+            }))
+        }
+        fn put(
+            &mut self,
+            p: &str,
+            src: &mut dyn Read,
+            progress: &mut dyn FnMut(u64) -> bool,
+        ) -> Result<(), AppError> {
+            let mut data = Vec::new();
+            src.read_to_end(&mut data).unwrap();
+            if let Some(n) = self.fail_put_after {
+                self.files.insert(p.into(), data[..n].to_vec());
+                return Err(AppError::unavailable("x", "连接中断"));
+            }
+            let go_on = progress(data.len() as u64);
+            self.files.insert(p.into(), data);
+            if go_on {
+                Ok(())
+            } else {
+                Err(cancelled())
+            }
+        }
+        fn get(
+            &mut self,
+            p: &str,
+            dst: &mut dyn Write,
+            progress: &mut dyn FnMut(u64) -> bool,
+        ) -> Result<(), AppError> {
+            let data = self.files[p].clone();
+            dst.write_all(&data).unwrap();
+            if progress(data.len() as u64) {
+                Ok(())
+            } else {
+                Err(cancelled())
+            }
+        }
+        fn rename(&mut self, from: &str, to: &str) -> Result<(), AppError> {
+            let data = self.files.remove(from).unwrap();
+            assert!(!self.files.contains_key(to), "改名不能盖掉已有文件");
+            self.files.insert(to.into(), data);
+            Ok(())
+        }
+        fn remove(&mut self, p: &str) -> Result<(), AppError> {
+            self.files.remove(p);
+            Ok(())
+        }
+        fn remove_dir(&mut self, p: &str) -> Result<(), AppError> {
+            assert!(self.list(p)?.is_empty(), "只能删空目录");
+            self.dirs.remove(p);
+            Ok(())
+        }
+        fn encoding_label(&self) -> &'static str {
+            "UTF-8"
+        }
+    }
+
+    static N: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "patchdesk-ftp-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn zip(content: &[u8]) -> (PathBuf, String) {
+        let dir = temp_dir();
+        let path = dir.join("7691_采购.zip");
+        std::fs::write(&path, content).unwrap();
+        (dir, path.to_string_lossy().into_owned())
+    }
+
+    fn job(
+        direction: Direction,
+        from_dir: &str,
+        name: &str,
+        is_dir: bool,
+        to_dir: &str,
+        policy: ConflictPolicy,
+    ) -> Job {
+        Job {
+            server: ServerConfig::default(),
+            password: String::new(),
+            direction,
+            from_dir: from_dir.into(),
+            pick: Pick {
+                name: name.into(),
+                is_dir,
+            },
+            to_dir: to_dir.into(),
+            rule: Rule {
+                policy,
+                overwrite: HashSet::new(),
+            },
+        }
+    }
+
+    const T: &str = "/patch/7691_采购.zip";
+
+    #[test]
+    fn 先传临时名再改名_不留临时文件() {
+        let (dir, path) = zip(b"PK-new");
+        let mut mem = Mem::default();
+        assert!(upload_one(&mut mem, &path, 6, T, Action::Upload, &mut |_| true).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(mem.files.len(), 1);
+        assert_eq!(mem.files[T], b"PK-new");
+    }
+
+    #[test]
+    fn 同名文件_选覆盖才替换_没选就丢弃本次上传() {
+        let (dir, path) = zip(b"PK-new");
+        let mut mem = Mem::default();
+        mem.files.insert(T.into(), b"PK-old".to_vec());
+        assert!(!upload_one(&mut mem, &path, 6, T, Action::Upload, &mut |_| true).unwrap());
+        assert_eq!(mem.files.len(), 1, "临时文件已删");
+        assert_eq!(mem.files[T], b"PK-old");
+        assert!(upload_one(&mut mem, &path, 6, T, Action::Overwrite, &mut |_| true).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(mem.files[T], b"PK-new");
+    }
+
+    #[test]
+    fn 断线或取消_删掉临时文件_旧文件不动() {
+        let (dir, path) = zip(b"PK-new");
+        let mut mem = Mem {
+            fail_put_after: Some(3),
+            ..Mem::default()
+        };
+        mem.files.insert(T.into(), b"PK-old".to_vec());
+        let e = upload_one(&mut mem, &path, 6, T, Action::Overwrite, &mut |_| true).unwrap_err();
+        assert_eq!(e.detail, "连接中断");
+        assert_eq!(mem.files.len(), 1);
+        assert_eq!(mem.files[T], b"PK-old", "新文件没传完时不能删旧的");
+        mem.fail_put_after = None;
+        let e = upload_one(&mut mem, &path, 6, T, Action::Overwrite, &mut |_| false).unwrap_err();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(e.code, "upload.cancelled");
+        assert_eq!(mem.files.len(), 1);
+        assert_eq!(mem.files[T], b"PK-old");
+    }
+
+    #[test]
+    fn 大小对不上就丢弃() {
+        let (dir, path) = zip(b"PK-new");
+        let mut mem = Mem::default();
+        let e = upload_one(&mut mem, &path, 99, T, Action::Upload, &mut |_| true).unwrap_err();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(e.code, "upload.sizeMismatch");
+        assert!(mem.files.is_empty());
+    }
+
+    #[test]
+    fn 上传文件夹_建空目录_同名按规则_下载回来内容一致() {
+        let local = temp_dir();
+        std::fs::create_dir_all(local.join("旧版本/子/空")).unwrap();
+        std::fs::write(local.join("旧版本/a.txt"), b"aaa").unwrap();
+        std::fs::write(local.join("旧版本/子/b.txt"), b"bb").unwrap();
+        let l = local.to_string_lossy().into_owned();
+        let mut mem = Mem::default();
+        mem.dirs.insert("/patch".into());
+        mem.files
+            .insert("/patch/旧版本/a.txt".into(), b"old".to_vec());
+        mem.dirs.insert("/patch/旧版本".into());
+
+        let picks = [Pick {
+            name: "旧版本".into(),
+            is_dir: true,
+        }];
+        let found = conflicts(&mut mem, Direction::Up, &l, &picks, "/patch").unwrap();
+        assert_eq!(
+            found.iter().map(|c| c.rel.as_str()).collect::<Vec<_>>(),
+            ["旧版本/a.txt"]
+        );
+
+        let mut events = Vec::new();
+        let j = job(
+            Direction::Up,
+            &l,
+            "旧版本",
+            true,
+            "/patch",
+            ConflictPolicy::Ask,
+        );
+        run_up(&mut mem, &j, &mut |ev| {
+            if let Ev::FileDone { skipped } = ev {
+                events.push(skipped);
+            }
+            true
+        })
+        .unwrap();
+        assert_eq!(events, [true, false], "a.txt 没选覆盖就跳过，b.txt 上传");
+        assert_eq!(mem.files["/patch/旧版本/a.txt"], b"old");
+        assert_eq!(mem.files["/patch/旧版本/子/b.txt"], b"bb");
+        assert!(mem.dirs.contains("/patch/旧版本/子/空"), "空文件夹也要建");
+
+        let mut j = job(
+            Direction::Up,
+            &l,
+            "旧版本",
+            true,
+            "/patch",
+            ConflictPolicy::Ask,
+        );
+        j.rule.overwrite.insert("旧版本/a.txt".into());
+        run_up(&mut mem, &j, &mut |_| true).unwrap();
+        assert_eq!(mem.files["/patch/旧版本/a.txt"], b"aaa");
+
+        let back = temp_dir();
+        let b = back.to_string_lossy().into_owned();
+        let j = job(
+            Direction::Down,
+            "/patch",
+            "旧版本",
+            true,
+            &b,
+            ConflictPolicy::Skip,
+        );
+        run_down(&mut mem, &j, &mut |_| true).unwrap();
+        assert_eq!(std::fs::read(back.join("旧版本/子/b.txt")).unwrap(), b"bb");
+        assert!(back.join("旧版本/子/空").is_dir());
+        let leftovers: Vec<_> = std::fs::read_dir(back.join("旧版本"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".downloading"))
+            .collect();
+        assert!(leftovers.is_empty());
+
+        // 设置为跳过：本地已有的不覆盖
+        std::fs::write(back.join("旧版本/a.txt"), b"local").unwrap();
+        run_down(&mut mem, &j, &mut |_| true).unwrap();
+        assert_eq!(std::fs::read(back.join("旧版本/a.txt")).unwrap(), b"local");
+
+        remote::remove_tree(&mut mem, "/patch/旧版本").unwrap();
+        assert!(mem.files.is_empty());
+        assert_eq!(mem.dirs.iter().collect::<Vec<_>>(), ["/patch"]);
+        std::fs::remove_dir_all(local).unwrap();
+        std::fs::remove_dir_all(back).unwrap();
+    }
+
+    #[test]
+    fn 服务器上的恶意文件名_整项失败_不写任何文件() {
+        for bad in ["CON", "a:b.txt", "x?.zip"] {
+            let mut mem = Mem::default();
+            mem.dirs.insert("/d".into());
+            mem.files.insert("/d/ok.txt".into(), b"ok".to_vec());
+            mem.files.insert(format!("/d/{bad}"), b"evil".to_vec());
+            let back = temp_dir();
+            let j = job(
+                Direction::Down,
+                "/",
+                "d",
+                true,
+                &back.to_string_lossy(),
+                ConflictPolicy::Overwrite,
+            );
+            let e = run_down(&mut mem, &j, &mut |_| true).unwrap_err();
+            assert_eq!(e.code, "upload.badName", "{bad}");
+            assert_eq!(
+                std::fs::read_dir(&back).unwrap().count(),
+                0,
+                "{bad}：一个文件都不写"
+            );
+            std::fs::remove_dir_all(back).unwrap();
+        }
+        let j = job(
+            Direction::Down,
+            "/",
+            "..",
+            true,
+            "C:/x",
+            ConflictPolicy::Overwrite,
+        );
+        assert_eq!(
+            run_down(&mut Mem::default(), &j, &mut |_| true)
+                .unwrap_err()
+                .code,
+            "upload.badName"
+        );
+    }
+
+    #[test]
+    fn 通知文案只列有的结果() {
+        assert_eq!(summary(2, 0), "FTP 传输结束：2 项完成");
+        assert_eq!(summary(0, 1), "FTP 传输结束：1 项失败或已取消");
+        assert_eq!(summary(2, 1), "FTP 传输结束：2 项完成，1 项失败或已取消");
+    }
+}

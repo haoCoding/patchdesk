@@ -1,24 +1,60 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { onUploadTask, uploadServers, uploadTask, type UploadTask } from "../lib/upload";
+import {
+  ftpList, ftpLocalHome, ftpLocalList, ftpTransfers, isFinished, onTransfers, remoteHome, uploadServers,
+  type Transfer, type UploadServer,
+} from "../lib/upload";
 
 export const SERVERS_KEY = ["upload-servers"] as const;
-export const UPLOAD_TASK_KEY = ["upload-task"] as const;
+export const TRANSFERS_KEY = ["ftp-transfers"] as const;
+export const LOCAL_KEY = ["ftp-local"] as const;
+export const remoteKey = (serverId: string) => ["ftp-remote", serverId] as const;
 
 export function useUploadServers() {
   return useQuery({ queryKey: SERVERS_KEY, queryFn: uploadServers, staleTime: Infinity });
 }
 
-/** 上传任务由后端持有：首次取快照，之后只听事件（见 useUploadEvents），不轮询。 */
-export function useUploadTask(): UploadTask | null {
-  return useQuery({ queryKey: UPLOAD_TASK_KEY, queryFn: uploadTask, staleTime: Infinity }).data ?? null;
+export function useLocalList(path: string | null) {
+  return useQuery({ queryKey: [...LOCAL_KEY, path], queryFn: () => ftpLocalList(path ?? ""), enabled: path !== null, retry: false });
 }
 
-/** 应用层只挂一次：切到别的页面时进度事件也不能丢。旧一批晚到的事件不覆盖新的。 */
-export function useUploadEvents() {
+/** 远程目录不跟着窗口获焦自动刷新：每切回来一次就连一次服务器。 */
+export function useRemoteList(serverId: string, path: string) {
+  return useQuery({ queryKey: [...remoteKey(serverId), path], queryFn: () => ftpList(serverId, path), retry: false, refetchOnWindowFocus: false });
+}
+
+// 两栏的当前目录存在组件外：切到别的页面再回来还在原来的目录。本地目录跨重启记住。
+const LOCAL_DIR = "patchdesk.ftp.localDir";
+const remoteDirs = new Map<string, string>();
+
+export function useLocalPath(): [string | null, (p: string) => void] {
+  const [path, setPath] = useState<string | null>(() => localStorage.getItem(LOCAL_DIR));
+  useEffect(() => { if (path === null) void ftpLocalHome().then(setPath); }, [path]);
+  return [path, (p) => { localStorage.setItem(LOCAL_DIR, p); setPath(p); }];
+}
+
+export function useRemotePath(server: UploadServer): [string, (p: string) => void] {
+  const [path, setPath] = useState(() => remoteDirs.get(server.id) ?? remoteHome(server));
+  return [path, (p) => { remoteDirs.set(server.id, p); setPath(p); }];
+}
+
+/** 传输队列由后端持有：首次取快照，之后只听事件（见 useFtpEvents），不轮询。 */
+export function useTransfers(): Transfer[] {
+  return useQuery({ queryKey: TRANSFERS_KEY, queryFn: ftpTransfers, staleTime: Infinity }).data ?? [];
+}
+
+/** 应用层只挂一次：切到别的页面时进度也不能丢。一项传完就刷新目标那一栏。 */
+export function useFtpEvents() {
   const qc = useQueryClient();
   useEffect(() => {
-    const off = onUploadTask((t) => qc.setQueryData<UploadTask | null>(UPLOAD_TASK_KEY, (old) => (old && old.id > t.id ? old : t)));
+    const off = onTransfers((items) => {
+      const before = qc.getQueryData<Transfer[]>(TRANSFERS_KEY) ?? [];
+      const wasDone = new Set(before.filter(isFinished).map((t) => t.id));
+      for (const t of items.filter((t) => isFinished(t) && !wasDone.has(t.id))) {
+        void qc.invalidateQueries({ queryKey: t.direction === "up" ? remoteKey(t.serverId) : LOCAL_KEY });
+      }
+      qc.setQueryData(TRANSFERS_KEY, items);
+    });
     return () => void off.then((f) => f());
   }, [qc]);
 }

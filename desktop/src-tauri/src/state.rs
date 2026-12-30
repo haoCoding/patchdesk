@@ -20,7 +20,7 @@ pub struct AppState {
     pub config: RwLock<AppConfig>,
     /// 发版环境与发送方式（单独的 release.json，见 release/store.rs）。
     pub release: RwLock<ReleaseConfig>,
-    /// 正式环境（FTP 服务器，单独的 upload.json，见 upload/store.rs）。
+    /// FTP 环境与同名文件处理方式（单独的 upload.json，见 upload/store.rs）。
     pub upload: RwLock<UploadConfig>,
     /// 配置目录（`{config_dir}`，与 data_dir 相同）。
     pub config_dir: std::path::PathBuf,

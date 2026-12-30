@@ -42,7 +42,7 @@ export function SettingsTab({ route, platform, onReadHistory }: {
     <section className="shell-page">
       <h1>设置</h1>
       <nav className="shell-sections" aria-label="设置分类">
-        {[["release-envs", "发版环境"], ["upload-servers", "正式环境"], ["general", "常规"], ["appearance", "外观"], ["about", "安装与关于"]].map(([id, label]) => (
+        {[["release-envs", "发版环境"], ["upload-servers", "FTP"], ["general", "常规"], ["appearance", "外观"], ["about", "安装与关于"]].map(([id, label]) => (
           <button key={id} aria-current={section === id ? "location" : undefined} onClick={() => go(id)}>{label}</button>
         ))}
       </nav>

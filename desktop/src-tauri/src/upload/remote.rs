@@ -9,17 +9,20 @@
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::WebPkiSupportedAlgorithms;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
+use suppaftp::list::ListParser;
 use suppaftp::types::FileType;
 use suppaftp::{FtpError, ImplFtpStream, RustlsConnector, Status, TlsStream};
 
+use super::paths::join;
 use super::store::{NameEncoding, Protocol, ServerConfig};
 use crate::release::error::AppError;
 
@@ -35,9 +38,36 @@ pub struct Stat {
     pub modified: Option<i64>,
 }
 
+/// 目录里的一项（本地和远程共用）。符号链接算文件：递归时不进去，删除时只删链接本身。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified: Option<i64>,
+}
+
+/// 文件夹在前，再按名字（不分大小写）。
+pub fn sort_entries(entries: &mut [Entry]) {
+    entries.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+}
+
+pub fn unix_secs(t: SystemTime) -> Option<i64> {
+    t.duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs() as i64)
+}
+
 pub trait Remote: Send {
     fn dir_exists(&mut self, path: &str) -> Result<bool, AppError>;
     fn make_dir(&mut self, path: &str) -> Result<(), AppError>;
+    /// 不含 `.` 和 `..`，已排序。
+    fn list(&mut self, dir: &str) -> Result<Vec<Entry>, AppError>;
     /// 文件不存在是 `Ok(None)`；查不了（断线、没权限）是 `Err`，不能当成不存在。
     fn stat(&mut self, path: &str) -> Result<Option<Stat>, AppError>;
     /// `progress` 收已发字节数，返回 `false` 就是要取消。
@@ -47,8 +77,17 @@ pub trait Remote: Send {
         src: &mut dyn Read,
         progress: &mut dyn FnMut(u64) -> bool,
     ) -> Result<(), AppError>;
+    /// `progress` 收已收字节数，返回 `false` 就是要取消。
+    fn get(
+        &mut self,
+        path: &str,
+        dst: &mut dyn Write,
+        progress: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<(), AppError>;
     fn rename(&mut self, from: &str, to: &str) -> Result<(), AppError>;
     fn remove(&mut self, path: &str) -> Result<(), AppError>;
+    /// 只删空目录；连同内容删用 [`remove_tree`]。
+    fn remove_dir(&mut self, path: &str) -> Result<(), AppError>;
     /// 实际用的文件名编码，给测试连接的结果看。
     fn encoding_label(&self) -> &'static str;
 }
@@ -63,16 +102,64 @@ pub fn cancelled() -> AppError {
     AppError::input("upload.cancelled", "已取消")
 }
 
-/// 逐级建「年」「月日」两层，已存在不算错。根目录本身必须已经有：测试连接会查。
-pub fn ensure_dir(r: &mut dyn Remote, root: &str, date_dir: &str) -> Result<(), AppError> {
-    let mut path = root.to_string();
-    for part in date_dir.split('/') {
-        path = format!("{path}/{part}");
-        if !r.dir_exists(&path)? {
-            r.make_dir(&path)?;
+/// 目录下的全部子目录（先父后子，建目录时照这个顺序）和全部文件，路径都是相对 `dir` 的。
+#[derive(Debug, Default)]
+pub struct Tree {
+    pub dirs: Vec<String>,
+    pub files: Vec<(String, Entry)>,
+}
+
+pub fn walk(r: &mut dyn Remote, dir: &str) -> Result<Tree, AppError> {
+    fn go(r: &mut dyn Remote, dir: &str, prefix: &str, out: &mut Tree) -> Result<(), AppError> {
+        for e in r.list(dir)? {
+            let rel = if prefix.is_empty() {
+                e.name.clone()
+            } else {
+                format!("{prefix}/{}", e.name)
+            };
+            if e.is_dir {
+                out.dirs.push(rel.clone());
+                go(r, &join(dir, &e.name), &rel, out)?;
+            } else {
+                out.files.push((rel, e));
+            }
+        }
+        Ok(())
+    }
+    let mut out = Tree::default();
+    go(r, dir, "", &mut out)?;
+    Ok(out)
+}
+
+/// 连同内容删掉一个目录。符号链接在列表里算文件，只删链接不动它指向的东西。
+pub fn remove_tree(r: &mut dyn Remote, dir: &str) -> Result<(), AppError> {
+    for e in r.list(dir)? {
+        let path = join(dir, &e.name);
+        if e.is_dir {
+            remove_tree(r, &path)?;
+        } else {
+            r.remove(&path)?;
         }
     }
-    Ok(())
+    r.remove_dir(dir)
+}
+
+/// 连上并登录；指纹没确认就报错，不连。
+pub fn open(s: &ServerConfig, password: &str) -> Result<Box<dyn Remote>, AppError> {
+    match connect(s, password)? {
+        Connected::Ready(r) => Ok(r),
+        Connected::Untrusted(_) => Err(untrusted(s)),
+    }
+}
+
+pub fn untrusted(s: &ServerConfig) -> AppError {
+    let what = if s.fingerprint.is_some() {
+        "服务器指纹和上次确认的不一样（服务器重装过，或连到了冒充的服务器）"
+    } else {
+        "服务器指纹还没有确认"
+    };
+    AppError::input("upload.untrusted", format!("「{}」{what}", s.name))
+        .with_hint("到设置 · FTP 里编辑它，点「测试连接」核对指纹后信任")
 }
 
 pub fn connect(s: &ServerConfig, password: &str) -> Result<Connected, AppError> {
@@ -155,9 +242,39 @@ impl suppaftp::Encoding for Gbk {
     }
 }
 
+/// 解析 MLSD 或 LIST（Unix / DOS 风格）的一行。`.`、`..` 和看不懂的行不要，看不懂的记日志。
+fn parse_line(line: &str, mlsd: bool, dir: &str) -> Option<Entry> {
+    // MLSD 的 cdir/pdir 是当前目录和上级自己，名字可能是完整路径；当成子目录会在递归删除时删到自己头上。
+    let lower = line.to_ascii_lowercase();
+    if mlsd && (lower.contains("type=cdir") || lower.contains("type=pdir")) {
+        return None;
+    }
+    // LIST 只试 Unix 和 DOS 两种：suppaftp 通用解析最后还会按 MLST 试，会把开头的「total 12」当成文件
+    let parsed = if mlsd {
+        ListParser::parse_mlsd(line)
+    } else {
+        ListParser::parse_posix(line).or_else(|_| ListParser::parse_dos(line))
+    };
+    match parsed {
+        Ok(f) if matches!(f.name(), "." | "..") || f.name().contains('/') => None,
+        Ok(f) => Some(Entry {
+            name: f.name().to_string(),
+            is_dir: f.is_directory(),
+            size: f.size() as u64,
+            modified: unix_secs(f.modified()),
+        }),
+        Err(e) => {
+            log::warn!("看不懂的目录行（{dir}）：{line}（{e}）");
+            None
+        }
+    }
+}
+
 struct Ftp<T: TlsStream> {
     ftp: ImplFtpStream<T>,
     utf8: bool,
+    /// 服务器支持 MLSD 就用它列目录：格式固定，不用猜 LIST 是 Unix 还是 DOS 风格。
+    mlsd: bool,
 }
 
 impl<T: TlsStream + Send> Ftp<T> {
@@ -175,12 +292,15 @@ impl<T: TlsStream + Send> Ftp<T> {
         // 默认是 ASCII 模式，会改换行符把 zip 传坏；有些服务器在 ASCII 模式下也不让用 SIZE。
         ftp.transfer_type(FileType::Binary)
             .map_err(|e| op_failed("切换二进制传输", "", e))?;
+        let feats: Vec<String> = ftp
+            .feat()
+            .map(|f| f.into_keys().map(|k| k.to_ascii_uppercase()).collect())
+            .unwrap_or_default();
+        let has = |k: &str| feats.iter().any(|f| f == k);
         let utf8 = match s.encoding {
             NameEncoding::Utf8 => true,
             NameEncoding::Gbk => false,
-            NameEncoding::Auto => ftp
-                .feat()
-                .is_ok_and(|f| f.keys().any(|k| k.eq_ignore_ascii_case("UTF8"))),
+            NameEncoding::Auto => has("UTF8"),
         };
         if utf8 {
             // IIS 等要显式打开；不认这条命令的服务器本来就是 UTF-8，失败可以忽略。
@@ -188,7 +308,11 @@ impl<T: TlsStream + Send> Ftp<T> {
         } else {
             ftp.set_encoding(Gbk);
         }
-        Ok(Ftp { ftp, utf8 })
+        Ok(Ftp {
+            ftp,
+            utf8,
+            mlsd: has("MLST"),
+        })
     }
 }
 
@@ -205,6 +329,23 @@ impl<T: TlsStream + Send> Remote for Ftp<T> {
         self.ftp
             .mkdir(path)
             .map_err(|e| op_failed("建目录", path, e))
+    }
+
+    fn list(&mut self, dir: &str) -> Result<Vec<Entry>, AppError> {
+        let fail = |e| op_failed("列目录", dir, e);
+        let lines = if self.mlsd {
+            self.ftp.mlsd(Some(dir)).map_err(fail)?
+        } else {
+            // 先进目录再不带参数 LIST：不少服务器把 LIST 的参数当选项解析，路径里有空格就列错。
+            self.ftp.cwd(dir).map_err(fail)?;
+            self.ftp.list(None).map_err(fail)?
+        };
+        let mut out: Vec<Entry> = lines
+            .iter()
+            .filter_map(|line| parse_line(line, self.mlsd, dir))
+            .collect();
+        sort_entries(&mut out);
+        Ok(out)
     }
 
     fn stat(&mut self, path: &str) -> Result<Option<Stat>, AppError> {
@@ -252,6 +393,31 @@ impl<T: TlsStream + Send> Remote for Ftp<T> {
         stream.finish().map_err(|e| fail(&e))
     }
 
+    fn get(
+        &mut self,
+        path: &str,
+        dst: &mut dyn Write,
+        progress: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<(), AppError> {
+        let fail = |e: &dyn std::fmt::Display| op_failed("下载", path, e);
+        let mut stream = self.ftp.retr_as_stream(path).map_err(|e| fail(&e))?;
+        let mut buf = vec![0; CHUNK];
+        let mut got = 0;
+        loop {
+            let n = stream.read(&mut buf).map_err(|e| fail(&e))?;
+            if n == 0 {
+                break;
+            }
+            dst.write_all(&buf[..n]).map_err(|e| fail(&e))?;
+            got += n as u64;
+            if !progress(got) {
+                let _ = self.ftp.abort(stream);
+                return Err(cancelled());
+            }
+        }
+        stream.finish().map_err(|e| fail(&e))
+    }
+
     fn rename(&mut self, from: &str, to: &str) -> Result<(), AppError> {
         self.ftp
             .rename(from, to)
@@ -260,6 +426,12 @@ impl<T: TlsStream + Send> Remote for Ftp<T> {
 
     fn remove(&mut self, path: &str) -> Result<(), AppError> {
         self.ftp.rm(path).map_err(|e| op_failed("删除", path, e))
+    }
+
+    fn remove_dir(&mut self, path: &str) -> Result<(), AppError> {
+        self.ftp
+            .rmdir(path)
+            .map_err(|e| op_failed("删除目录", path, e))
     }
 
     fn encoding_label(&self) -> &'static str {
@@ -476,6 +648,28 @@ impl Remote for Sftp {
             .map_err(|e| sftp_err("建目录", path, e))
     }
 
+    fn list(&mut self, dir: &str) -> Result<Vec<Entry>, AppError> {
+        let entries = self
+            .rt
+            .block_on(self.sftp.read_dir(dir))
+            .map_err(|e| sftp_err("列目录", dir, e))?;
+        // READDIR 给的是不跟链接的属性，符号链接不会被当成目录。
+        let mut out: Vec<Entry> = entries
+            .map(|e| {
+                let m = e.metadata();
+                Entry {
+                    name: e.file_name().to_string(),
+                    is_dir: m.is_dir(),
+                    size: m.size.unwrap_or(0),
+                    modified: m.mtime.map(i64::from),
+                }
+            })
+            .filter(|e| !e.name.contains('/'))
+            .collect();
+        sort_entries(&mut out);
+        Ok(out)
+    }
+
     fn stat(&mut self, path: &str) -> Result<Option<Stat>, AppError> {
         match self.rt.block_on(self.sftp.metadata(path)) {
             Ok(m) => Ok(Some(Stat {
@@ -519,6 +713,38 @@ impl Remote for Sftp {
         })
     }
 
+    fn get(
+        &mut self,
+        path: &str,
+        dst: &mut dyn Write,
+        progress: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<(), AppError> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let sftp = &self.sftp;
+        self.rt.block_on(async {
+            let fail = |e: &dyn std::fmt::Display| op_failed("下载", path, e);
+            let mut file = sftp.open(path).await.map_err(|e| fail(&e))?;
+            let mut buf = vec![0; CHUNK];
+            let mut got = 0;
+            loop {
+                let n = tokio::time::timeout(IO_TIMEOUT, file.read(&mut buf))
+                    .await
+                    .map_err(|_| fail(&"服务器 60 秒没有响应"))?
+                    .map_err(|e| fail(&e))?;
+                // 读完或取消都要显式关掉远程句柄：只靠 drop 关不及时，Windows 上的服务端会因此不让改名、删除所在目录
+                if n == 0 {
+                    return file.shutdown().await.map_err(|e| fail(&e));
+                }
+                dst.write_all(&buf[..n]).map_err(|e| fail(&e))?;
+                got += n as u64;
+                if !progress(got) {
+                    let _ = file.shutdown().await;
+                    return Err(cancelled());
+                }
+            }
+        })
+    }
+
     fn rename(&mut self, from: &str, to: &str) -> Result<(), AppError> {
         self.rt
             .block_on(self.sftp.rename(from, to))
@@ -529,6 +755,12 @@ impl Remote for Sftp {
         self.rt
             .block_on(self.sftp.remove_file(path))
             .map_err(|e| sftp_err("删除", path, e))
+    }
+
+    fn remove_dir(&mut self, path: &str) -> Result<(), AppError> {
+        self.rt
+            .block_on(self.sftp.remove_dir(path))
+            .map_err(|e| sftp_err("删除目录", path, e))
     }
 
     fn encoding_label(&self) -> &'static str {
@@ -552,6 +784,42 @@ mod tests {
         );
         assert_eq!(Gbk.decode(&bytes), "STOR 7691_采购.zip\r\n");
         assert!(Gbk.encode("😀.zip").is_err());
+    }
+
+    #[test]
+    fn 目录行_unix_dos_mlsd_都认_自己和上级不要() {
+        let name =
+            |line: &str, mlsd| parse_line(line, mlsd, "/").map(|e| (e.name, e.is_dir, e.size));
+        assert_eq!(
+            name(
+                "-rw-r--r--   1 deploy deploy  3145728 Dec 29 10:02 7691_采购 订单.zip",
+                false
+            ),
+            Some(("7691_采购 订单.zip".into(), false, 3145728))
+        );
+        assert_eq!(
+            name(
+                "drwxr-xr-x   2 deploy deploy     4096 Dec 29 10:02 旧 版本",
+                false
+            ),
+            Some(("旧 版本".into(), true, 4096))
+        );
+        assert_eq!(
+            name("12-29-26  10:02AM       <DIR>          旧 版本", false),
+            Some(("旧 版本".into(), true, 0))
+        );
+        assert_eq!(
+            name("12-29-26  10:02AM              403 readme me.txt", false),
+            Some(("readme me.txt".into(), false, 403))
+        );
+        assert_eq!(
+            name("type=file;size=12;modify=20261229100200; a b.zip", true),
+            Some(("a b.zip".into(), false, 12))
+        );
+        assert_eq!(name("type=cdir;modify=20261229100200; /patch", true), None);
+        assert_eq!(name("type=pdir;modify=20261229100200; ..", true), None);
+        assert_eq!(name("drwxr-xr-x 2 u g 4096 Dec 29 10:02 ..", false), None);
+        assert_eq!(name("total 12", false), None);
     }
 
     #[test]

@@ -1,17 +1,21 @@
-//! 正式上传命令层：只做取配置、调 `upload` 模块、改配置。连接与任务都在 `crate::upload`。
-//! 密码明文只在单次命令的内存里，不回给前端。
+//! FTP 命令层：只做取配置、调 `upload` 模块、改配置。连接、传输和本地文件操作都在 `crate::upload`。
+//! 密码明文只在单次命令的内存里，不回给前端。前端只传「目录 + 名字」，路径在后端拼。
 
+use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use crate::release::error::AppError;
-use crate::release::prepare::file_name;
 use crate::release::secret;
 use crate::state::AppState;
-use crate::upload::remote::{self, Connected};
-use crate::upload::store::{self, ServerConfig, ServerInput, UploadConfig};
-use crate::upload::task::{self, Action, Job, UploadTask};
+use crate::upload::local::{self, Listing};
+use crate::upload::paths::{check_name, join, normalize_dir, parent};
+use crate::upload::remote::{self, Connected, Remote};
+use crate::upload::session;
+use crate::upload::store::{self, ConflictPolicy, ServerConfig, ServerInput, UploadConfig};
+use crate::upload::transfer::{self, Conflict, Direction, Job, Pick, Rule, Transfer};
 
 type State<'a> = tauri::State<'a, Arc<AppState>>;
 
@@ -37,7 +41,21 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| AppError::internal("upload.task", format!("后台任务异常退出：{e}")))?
 }
 
-/// 正式环境列表。配置里本来就没有密码，可以原样给前端。
+async fn server(state: &AppState, id: &str) -> Result<ServerConfig, AppError> {
+    store::find(&*state.upload.read().await, id).cloned()
+}
+
+/// 用浏览连接做一件事。密码只在需要重连时才从密钥库取。
+async fn on_server<T: Send + 'static>(
+    state: &AppState,
+    id: &str,
+    f: impl FnOnce(&mut dyn Remote) -> Result<T, AppError> + Send + 'static,
+) -> Result<T, AppError> {
+    let s = server(state, id).await?;
+    blocking(move || session::with(&s, || secret::load_password(&s.id, &s.name), f)).await
+}
+
+/// FTP 环境列表和同名文件处理方式。配置里本来就没有密码，可以原样给前端。
 #[tauri::command]
 pub async fn upload_servers(state: State<'_>) -> Result<UploadConfig, AppError> {
     Ok(state.upload.read().await.clone())
@@ -49,7 +67,7 @@ pub async fn upload_server_save(
     state: State<'_>,
     input: ServerInput,
 ) -> Result<UploadConfig, AppError> {
-    edit(&state, |cfg| {
+    let cfg = edit(&state, |cfg| {
         let mut next = store::normalize(&input, &cfg.servers)?;
         next.id = input.id.clone().unwrap_or_else(store::new_id);
         if let Some(p) = input.typed_password() {
@@ -73,7 +91,11 @@ pub async fn upload_server_save(
         }
         Ok(())
     })
-    .await
+    .await?;
+    if let Some(id) = &input.id {
+        session::forget(id);
+    }
+    Ok(cfg)
 }
 
 #[tauri::command]
@@ -84,7 +106,20 @@ pub async fn upload_server_delete(state: State<'_>, id: String) -> Result<Upload
     })
     .await?;
     secret::forget(&id);
+    session::forget(&id);
     Ok(cfg)
+}
+
+#[tauri::command]
+pub async fn ftp_policy_set(
+    state: State<'_>,
+    policy: ConflictPolicy,
+) -> Result<UploadConfig, AppError> {
+    edit(&state, |cfg| {
+        cfg.conflict = policy;
+        Ok(())
+    })
+    .await
 }
 
 #[derive(Debug, Serialize)]
@@ -100,8 +135,8 @@ pub enum TestResult {
     },
 }
 
-/// 测试连接：用表单里的值（可以还没保存）登录，并查上传根目录在不在。
-/// 不往服务器写探测文件：这是正式环境。密码没填时用已保存的那份。
+/// 测试连接：用表单里的值（可以还没保存）登录，并查默认目录在不在。
+/// 不往服务器写探测文件。密码没填时用已保存的那份。
 #[tauri::command]
 pub async fn upload_server_test(
     state: State<'_>,
@@ -120,20 +155,16 @@ pub async fn upload_server_test(
             changed: server.fingerprint.is_some(),
         }),
         Connected::Ready(mut r) => {
-            let root = if server.root.is_empty() {
-                "/"
-            } else {
-                &server.root
-            };
-            if !r.dir_exists(root)? {
+            let home = server.home();
+            if !r.dir_exists(home)? {
                 return Err(AppError::input(
                     "upload.root",
-                    format!("已登录，但上传根目录 {root} 不存在"),
+                    format!("已登录，但默认目录 {home} 不存在"),
                 ));
             }
             Ok(TestResult::Ok {
                 text: format!(
-                    "连接正常：已登录，{root} 存在（文件名编码 {}）",
+                    "连接正常：已登录，{home} 存在（文件名编码 {}）",
                     r.encoding_label()
                 ),
             })
@@ -142,161 +173,230 @@ pub async fn upload_server_test(
     .await
 }
 
-/// 补丁包大小，给文件列表显示。
+// ─── 本地栏 ───
+
 #[tauri::command]
-pub fn upload_file_sizes(paths: Vec<String>) -> Result<Vec<u64>, AppError> {
-    paths.iter().map(|p| zip_size(p)).collect()
+pub fn ftp_local_home() -> String {
+    local::home()
 }
 
-fn zip_size(path: &str) -> Result<u64, AppError> {
-    if !path.to_ascii_lowercase().ends_with(".zip") {
-        return Err(AppError::input(
-            "upload.notZip",
-            format!("只能上传 zip 补丁包：{path}"),
-        ));
-    }
-    std::fs::metadata(path)
-        .map(|m| m.len())
-        .map_err(|e| AppError::io(&format!("读取补丁包 {path}"), e))
-}
-
-/// 取出要用的服务器与密码，按设置里的顺序。任何一台不在或没密码就一台都不连。
-async fn targets(
-    state: &AppState,
-    ids: &[String],
-) -> Result<Vec<(ServerConfig, String)>, AppError> {
-    if ids.is_empty() {
-        return Err(AppError::input(
-            "upload.noServer",
-            "请勾选要上传到的正式环境",
-        ));
-    }
-    let cfg = state.upload.read().await;
-    if let Some(id) = ids.iter().find(|id| store::find(&cfg, id).is_err()) {
-        return Err(store::find(&cfg, id).unwrap_err());
-    }
-    cfg.servers
-        .iter()
-        .filter(|s| ids.contains(&s.id))
-        .map(|s| Ok((s.clone(), secret::load_password(&s.id, &s.name)?)))
-        .collect()
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Conflict {
-    pub server_id: String,
-    pub server: String,
-    pub file: String,
-    pub size: u64,
-    pub modified: Option<i64>,
-}
-
-/// 上传前查同名文件：所有「服务器 × 文件」一次查完，前端只弹一次窗。
-/// 日期目录还没有等于没有同名；任何一台查不了就报错，不能当成「没有同名」接着传。
 #[tauri::command]
-pub async fn upload_check(
+pub async fn ftp_local_list(path: String) -> Result<Listing, AppError> {
+    blocking(move || local::list(&path)).await
+}
+
+#[tauri::command]
+pub async fn ftp_local_rename(dir: String, from: String, to: String) -> Result<(), AppError> {
+    blocking(move || local::rename(&dir, &from, &to)).await
+}
+
+#[tauri::command]
+pub async fn ftp_local_trash(dir: String, names: Vec<String>) -> Result<(), AppError> {
+    blocking(move || local::trash(&dir, &names)).await
+}
+
+// ─── 远程栏 ───
+
+#[tauri::command]
+pub async fn ftp_list(
     state: State<'_>,
-    date_dir: String,
-    server_ids: Vec<String>,
-    paths: Vec<String>,
-) -> Result<Vec<Conflict>, AppError> {
-    store::check_date_dir(&date_dir)?;
-    let checks = targets(&state, &server_ids)
-        .await?
-        .into_iter()
-        .map(|(s, password)| {
-            let (date_dir, paths) = (date_dir.clone(), paths.clone());
-            blocking(move || conflicts(&s, &password, &date_dir, &paths))
-        });
-    let mut out = Vec::new();
-    for found in futures_util::future::join_all(checks).await {
-        out.extend(found?);
-    }
-    Ok(out)
+    server_id: String,
+    path: String,
+) -> Result<Listing, AppError> {
+    let path = normalize_dir(&path)?;
+    on_server(&state, &server_id, move |r| {
+        Ok(Listing {
+            entries: r.list(&path)?,
+            parent: parent(&path),
+            path,
+        })
+    })
+    .await
 }
 
-fn conflicts(
-    s: &ServerConfig,
-    password: &str,
-    date_dir: &str,
-    paths: &[String],
-) -> Result<Vec<Conflict>, AppError> {
-    let mut r = match remote::connect(s, password)? {
-        Connected::Ready(r) => r,
-        Connected::Untrusted(_) => return Err(task::untrusted(s)),
-    };
-    let dir = s.dir(date_dir);
-    let mut out = Vec::new();
-    for path in paths {
-        let file = file_name(path);
-        let found = r.stat(&format!("{dir}/{file}")).map_err(|e| AppError {
-            detail: format!("「{}」{}", s.name, e.detail),
-            ..e
-        })?;
-        if let Some(st) = found {
-            out.push(Conflict {
-                server_id: s.id.clone(),
-                server: s.name.clone(),
-                file,
-                size: st.size,
-                modified: st.modified,
-            });
+fn exists_error(name: &str) -> AppError {
+    AppError::input("upload.exists", format!("「{name}」已经存在"))
+}
+
+/// 新建和改名前先查同名：不少 FTP 服务器改名时会直接盖掉已有文件。
+fn taken(r: &mut dyn Remote, dir: &str, name: &str) -> Result<bool, AppError> {
+    Ok(r.list(dir)?.iter().any(|e| e.name == name))
+}
+
+#[tauri::command]
+pub async fn ftp_mkdir(
+    state: State<'_>,
+    server_id: String,
+    dir: String,
+    name: String,
+) -> Result<(), AppError> {
+    check_name(&name)?;
+    let dir = normalize_dir(&dir)?;
+    on_server(&state, &server_id, move |r| {
+        if taken(r, &dir, &name)? {
+            return Err(exists_error(&name));
         }
-    }
-    Ok(out)
+        r.make_dir(&join(&dir, &name))
+    })
+    .await
 }
 
+#[tauri::command]
+pub async fn ftp_rename(
+    state: State<'_>,
+    server_id: String,
+    dir: String,
+    from: String,
+    to: String,
+) -> Result<(), AppError> {
+    check_name(&from)?;
+    check_name(&to)?;
+    let dir = normalize_dir(&dir)?;
+    on_server(&state, &server_id, move |r| {
+        if taken(r, &dir, &to)? {
+            return Err(exists_error(&to));
+        }
+        r.rename(&join(&dir, &from), &join(&dir, &to))
+    })
+    .await
+}
+
+/// 删除前统计要删多少个文件（文件夹算里面的全部文件），写在确认框里。
+#[tauri::command]
+pub async fn ftp_count(
+    state: State<'_>,
+    server_id: String,
+    dir: String,
+    picks: Vec<Pick>,
+) -> Result<usize, AppError> {
+    let dir = normalize_dir(&dir)?;
+    picks.iter().try_for_each(|p| check_name(&p.name))?;
+    on_server(&state, &server_id, move |r| {
+        picks.iter().try_fold(0, |n, p| {
+            Ok(n + if p.is_dir {
+                remote::walk(r, &join(&dir, &p.name))?.files.len()
+            } else {
+                1
+            })
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ftp_delete(
+    state: State<'_>,
+    server_id: String,
+    dir: String,
+    picks: Vec<Pick>,
+) -> Result<(), AppError> {
+    let dir = normalize_dir(&dir)?;
+    picks.iter().try_for_each(|p| check_name(&p.name))?;
+    on_server(&state, &server_id, move |r| {
+        for p in &picks {
+            let path = join(&dir, &p.name);
+            if p.is_dir {
+                remote::remove_tree(r, &path)?;
+            } else {
+                r.remove(&path)?;
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+// ─── 传输 ───
+
+/// 一次传输：上传时从本地目录到远程目录，下载反过来。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct StartItem {
+pub struct TransferRequest {
     pub server_id: String,
-    pub path: String,
-    pub action: Action,
+    pub direction: Direction,
+    pub from_dir: String,
+    pub picks: Vec<Pick>,
+    pub to_dir: String,
 }
 
-/// 开始上传：服务器、密码、补丁包全部校验通过才开始，开始后立即返回，进度走 `upload:task` 事件。
-/// 「重传失败的」也走这里，只传失败项。
+impl TransferRequest {
+    /// 校验名字，并把远程那一侧的目录规整好。
+    fn checked(mut self) -> Result<Self, AppError> {
+        self.picks.iter().try_for_each(|p| check_name(&p.name))?;
+        match self.direction {
+            Direction::Up => {
+                self.to_dir = normalize_dir(&self.to_dir)?;
+                // 本地项按磁盘上的实际类型：从资源管理器拖进来的路径不带这个信息
+                for p in &mut self.picks {
+                    p.is_dir = Path::new(&self.from_dir).join(&p.name).is_dir();
+                }
+            }
+            Direction::Down => self.from_dir = normalize_dir(&self.from_dir)?,
+        }
+        Ok(self)
+    }
+}
+
+/// 查同名：设置为「询问」时前端先调这个，有同名就弹窗。
 #[tauri::command]
-pub async fn upload_start(
+pub async fn ftp_conflicts(
+    state: State<'_>,
+    req: TransferRequest,
+) -> Result<Vec<Conflict>, AppError> {
+    let req = req.checked()?;
+    let id = req.server_id.clone();
+    on_server(&state, &id, move |r| {
+        transfer::conflicts(r, req.direction, &req.from_dir, &req.picks, &req.to_dir)
+    })
+    .await
+}
+
+/// 加入传输队列，立即返回；进度走 `ftp:transfers` 事件。
+/// `overwrite` 是同名弹窗里选了覆盖的项（只在设置为「询问」时有用）。
+#[tauri::command]
+pub async fn ftp_enqueue(
     app: tauri::AppHandle,
     state: State<'_>,
-    date_dir: String,
-    items: Vec<StartItem>,
-) -> Result<UploadTask, AppError> {
-    store::check_date_dir(&date_dir)?;
-    if items.is_empty() {
-        return Err(AppError::input("upload.noFiles", "至少要有一个补丁包"));
+    req: TransferRequest,
+    overwrite: Vec<String>,
+) -> Result<Vec<Transfer>, AppError> {
+    let req = req.checked()?;
+    if req.picks.is_empty() {
+        return Err(AppError::input("upload.noFiles", "请先选中要传的文件"));
     }
-    let ids: Vec<String> = items.iter().map(|i| i.server_id.clone()).collect();
-    let mut jobs = Vec::new();
-    for (server, password) in targets(&state, &ids).await? {
-        let files = items
-            .iter()
-            .filter(|i| i.server_id == server.id)
-            .map(|i| Ok((i.path.clone(), zip_size(&i.path)?, i.action)))
-            .collect::<Result<Vec<_>, AppError>>()?;
-        jobs.push(Job {
-            server,
-            password,
-            files,
-        });
-    }
-    task::start(&app, &date_dir, jobs)
-}
-
-/// 当前（或最近一次已结束的）上传任务。
-#[tauri::command]
-pub fn upload_task() -> Option<UploadTask> {
-    task::snapshot()
-}
-
-#[tauri::command]
-pub fn upload_task_clear() -> Result<(), AppError> {
-    task::clear()
+    let s = server(&state, &req.server_id).await?;
+    let password = secret::load_password(&s.id, &s.name)?;
+    let rule = Rule {
+        policy: state.upload.read().await.conflict,
+        overwrite: overwrite.into_iter().collect::<HashSet<_>>(),
+    };
+    let jobs = req
+        .picks
+        .into_iter()
+        .map(|pick| Job {
+            server: s.clone(),
+            password: password.clone(),
+            direction: req.direction,
+            from_dir: req.from_dir.clone(),
+            pick,
+            to_dir: req.to_dir.clone(),
+            rule: rule.clone(),
+        })
+        .collect();
+    Ok(transfer::enqueue(Arc::new(app), jobs))
 }
 
 #[tauri::command]
-pub fn upload_cancel() {
-    task::cancel();
+pub fn ftp_transfers() -> Vec<Transfer> {
+    transfer::snapshot()
+}
+
+#[tauri::command]
+pub fn ftp_cancel(app: tauri::AppHandle) {
+    transfer::cancel(&app);
+}
+
+#[tauri::command]
+pub fn ftp_clear(app: tauri::AppHandle) {
+    transfer::clear(&app);
 }

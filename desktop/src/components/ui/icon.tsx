@@ -33,6 +33,7 @@ const paths = {
   refresh: "M23 4v6h-6M1 20v-6h6M3.5 9a9 9 0 0 1 14.9-3.4L23 10M1 14l4.6 4.4A9 9 0 0 0 20.5 15",
   trash: "M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6",
   plus: "M12 5v14M5 12h14",
+  pencil: "M17 3a2.8 2.8 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5z",
   server: "M2 2h20v8H2zM2 14h20v8H2zM6 6h.01M6 18h.01",
   monitor: "M2 3h20v14H2zM8 21h8M12 17v4",
   close: "M18 6 6 18M6 6l12 12",
