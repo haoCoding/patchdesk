@@ -112,6 +112,23 @@ pub fn rename(dir: &str, from: &str, to: &str) -> Result<(), AppError> {
     std::fs::rename(&src, &dst).map_err(|e| io_err("改名", &src, e))
 }
 
+/// 在 `base` 下逐级建子目录（如 2026\2026-12-30），已有的跳过，返回完整路径。
+pub fn ensure_dir(base: &str, parts: &[String]) -> Result<String, AppError> {
+    if !Path::new(base).is_absolute() {
+        return Err(AppError::input(
+            "upload.badPath",
+            "本地默认目录要是完整路径",
+        ));
+    }
+    let mut path = PathBuf::from(base);
+    for part in parts {
+        check_local_name(part)?;
+        path.push(part);
+    }
+    std::fs::create_dir_all(&path).map_err(|e| io_err("建目录", &path, e))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 pub fn trash(dir: &str, names: &[String]) -> Result<(), AppError> {
     let paths = names
         .iter()
@@ -147,6 +164,28 @@ mod tests {
         assert_eq!(
             list(&d).unwrap().parent,
             dir.parent().map(|p| p.to_string_lossy().into_owned())
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn 按日期建本地目录_逐级建_名字不能带路径() {
+        let dir = std::env::temp_dir().join(format!("patchdesk-today-{}", std::process::id()));
+        let d = dir.to_string_lossy().into_owned();
+        let parts = ["2026".to_string(), "2026-12-30".to_string()];
+        let made = ensure_dir(&d, &parts).unwrap();
+        assert_eq!(Path::new(&made), dir.join("2026").join("2026-12-30"));
+        assert!(Path::new(&made).is_dir());
+        assert_eq!(
+            ensure_dir(&d, &parts).unwrap(),
+            made,
+            "已有的再建一次不报错"
+        );
+        let bad = ["..".to_string()];
+        assert_eq!(ensure_dir(&d, &bad).unwrap_err().code, "upload.badName");
+        assert_eq!(
+            ensure_dir("patch", &parts).unwrap_err().code,
+            "upload.badPath"
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

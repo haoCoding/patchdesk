@@ -13,7 +13,7 @@ import { LOCAL_KEY, localHome, remoteKey, useLocalList, useLocalPath, useRemoteL
 import { paneAt, usePaneDrag, type Side } from "../../hooks/usePaneDrag";
 import { releaseErrorText } from "../../lib/release";
 import {
-  PROTOCOL_LABEL, datedDir, remoteHome, ftpConflicts, ftpCount, ftpDelete, ftpEnqueue, ftpEnsureDir, ftpLocalHome, ftpLocalRename, ftpLocalTrash,
+  PROTOCOL_LABEL, datedDir, remoteHome, todayName, ftpLocalEnsureDir, ftpConflicts, ftpCount, ftpDelete, ftpEnqueue, ftpEnsureDir, ftpLocalHome, ftpLocalRename, ftpLocalTrash,
   ftpMkdir, ftpPickFiles, ftpRename, groupByDir, picksOf, type Conflict, type ConflictPolicy, type Pick, type TransferRequest, type UploadServer,
 } from "../../lib/upload";
 
@@ -174,8 +174,14 @@ export function FtpPanes({ server, policy, onNavigate }: {
     </button>
     <div className="grid grid-cols-2 items-stretch gap-2">
       <FilePane {...paneProps("local")} title="本地" path={localPath ?? ""}
-        quick={<Button variant="ghost" size="icon" aria-label="默认目录" title={`默认目录：${server.localDir || "用户目录"}`}
-          onClick={() => void localHome(server).then(pane("local").go)}><Icon name="home" size={16} /></Button>}
+        quick={<>
+          <Button variant="ghost" size="icon" aria-label="默认目录" title={`默认目录：${server.localDir || "用户目录"}`}
+            onClick={() => void localHome(server).then(pane("local").go)}><Icon name="home" size={16} /></Button>
+          {/* 没设本地默认目录时不往用户目录里建日期文件夹 */}
+          <Button variant="ghost" size="icon" aria-label="今天" disabled={!server.localDir}
+            title={server.localDir ? `今天：${server.localDir}\\${todayName()}（没有就建）` : "先在设置 · FTP 里给这个环境填本地默认目录"}
+            onClick={() => void ftpLocalEnsureDir(server.localDir, [todayName()]).then(pane("local").go, fail)}><Icon name="calendar" size={16} /></Button>
+        </>}
         errorAction={<Button size="sm" variant="outline" className="self-start" onClick={() => void ftpLocalHome().then(pane("local").go)}>回到用户目录</Button>} />
       <FilePane {...paneProps("remote")} path={remotePath}
         quick={<>

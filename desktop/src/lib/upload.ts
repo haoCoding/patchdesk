@@ -82,6 +82,7 @@ export const ftpLocalHome = () => invoke<string>("ftp_local_home");
 export const ftpLocalList = (path: string) => invoke<Listing>("ftp_local_list", { path });
 export const ftpLocalRename = (dir: string, from: string, to: string) => invoke<void>("ftp_local_rename", { dir, from, to });
 export const ftpLocalTrash = (dir: string, names: string[]) => invoke<void>("ftp_local_trash", { dir, names });
+export const ftpLocalEnsureDir = (base: string, parts: string[]) => invoke<string>("ftp_local_ensure_dir", { base, parts });
 
 export const ftpList = (serverId: string, path: string) => invoke<Listing>("ftp_list", { serverId, path });
 export const ftpMkdir = (serverId: string, dir: string, name: string) => invoke<void>("ftp_mkdir", { serverId, dir, name });
@@ -104,11 +105,13 @@ export const PROTOCOL_LABEL: Record<Protocol, string> = { ftp: "FTP", ftps: "FTP
 export const DEFAULT_PORT: Record<Protocol, number> = { ftp: 21, ftps: 21, sftp: 22 };
 export const remoteHome = (s: { root: string }) => s.root || "/";
 
-/** 今天的目录（一键上传和「今天」按钮用）：默认目录/年/年-月-日，如 /patch/2026/2026-12-30。按本机日期算。 */
-export function datedDir(s: { root: string }, now = new Date()): string {
+/** 今天的目录（一键上传和「今天」按钮用）：默认目录/年-月-日，如 /patch/2026-12-30。按本机日期算。 */
+export const datedDir = (s: { root: string }, now = new Date()) => `${s.root}/${todayName(now)}`;
+
+/** 今天的目录名：年-月-日。本地栏的「今天」按钮把它交给后端拼到本地默认目录下。 */
+export function todayName(now = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, "0");
-  const y = now.getFullYear();
-  return `${s.root}/${y}/${y}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
 /** 进入子目录。本地栏的空路径是盘符列表，里面的名字（`D:\`）本身就是路径。 */

@@ -192,6 +192,11 @@ pub async fn ftp_local_rename(dir: String, from: String, to: String) -> Result<(
 }
 
 #[tauri::command]
+pub async fn ftp_local_ensure_dir(base: String, parts: Vec<String>) -> Result<String, AppError> {
+    blocking(move || local::ensure_dir(&base, &parts)).await
+}
+
+#[tauri::command]
 pub async fn ftp_local_trash(dir: String, names: Vec<String>) -> Result<(), AppError> {
     blocking(move || local::trash(&dir, &names)).await
 }
