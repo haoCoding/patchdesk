@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { clickSelect, datedDir, groupByDir, picksOf, transferText, type Transfer } from "./upload";
+import { clickSelect, datedDir, groupByDir, picksOf, renderSuffix, transferText, type Transfer } from "./upload";
+
+describe("上传后缀", () => {
+  it("时间占位符按本机时间替换，其它文字原样保留", () => {
+    const now = new Date(2026, 0, 5, 9, 7, 3);
+    expect(renderSuffix("_张三_YYYY-MM-DD", now)).toBe("_张三_2026-01-05");
+    expect(renderSuffix("_YYYYMMDD_HHmmss", now)).toBe("_20260105_090703");
+    expect(renderSuffix("", now)).toBe("");
+  });
+});
 
 describe("FTP", () => {
   const names = ["旧版本", "a.zip", "b.zip", "c.zip"];

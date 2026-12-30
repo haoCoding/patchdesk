@@ -44,6 +44,29 @@ pub fn check_local_name(name: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+/// 上传文件名后缀（模板或渲染好的）：拼进文件名后，远程是 Windows 服务器也要能当文件名。
+pub fn check_suffix(suffix: &str) -> Result<(), AppError> {
+    if suffix
+        .chars()
+        .any(|c| c.is_control() || r#"\/:*?"<>|"#.contains(c))
+    {
+        return Err(AppError::input(
+            "upload.badSuffix",
+            format!("上传文件名后缀「{suffix}」不能含 \\ / : * ? \" < > | 或控制字符"),
+        ));
+    }
+    Ok(())
+}
+
+/// 后缀插在扩展名前：`补丁.zip` + `_张三` → `补丁_张三.zip`。
+/// 没有扩展名或点开头的名字（`.gitignore`）直接接在最后。
+pub fn with_suffix(name: &str, suffix: &str) -> String {
+    match name.rfind('.') {
+        Some(i) if i > 0 => format!("{}{suffix}{}", &name[..i], &name[i..]),
+        _ => format!("{name}{suffix}"),
+    }
+}
+
 /// 远程目录规整成 `/a/b`：以 `/` 开头、去掉重复和末尾的 `/`，根目录是 `/`。
 pub fn normalize_dir(path: &str) -> Result<String, AppError> {
     let path = path.trim();
@@ -97,6 +120,22 @@ mod tests {
             "CON", "nul.txt", "COM1", "lpt9.zip", "a:b", "x?.zip", "end.", "end ",
         ] {
             assert!(check_local_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn 后缀插在扩展名前_不能含_windows_非法字符() {
+        assert_eq!(
+            with_suffix("补丁.zip", "_张三_2026-12-30"),
+            "补丁_张三_2026-12-30.zip"
+        );
+        assert_eq!(with_suffix("a.tar.gz", "_x"), "a.tar_x.gz");
+        assert_eq!(with_suffix("README", "_x"), "README_x");
+        assert_eq!(with_suffix(".gitignore", "_x"), ".gitignore_x");
+        assert_eq!(with_suffix("补丁.zip", ""), "补丁.zip");
+        assert!(check_suffix("_张三_YYYY-MM-DD").is_ok());
+        for bad in ["_a/b", "_a\\b", "_12:30", "_?", "_\t"] {
+            assert!(check_suffix(bad).is_err(), "{bad:?}");
         }
     }
 

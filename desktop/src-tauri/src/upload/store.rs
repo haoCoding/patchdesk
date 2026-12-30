@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use super::paths::check_suffix;
 use crate::release::error::AppError;
 
 const FILE: &str = "upload.json";
@@ -58,6 +59,15 @@ pub struct ServerConfig {
     pub local_dir: String,
     #[serde(default)]
     pub encoding: NameEncoding,
+    /// 上传文件名后缀模板，如 `_张三_YYYY-MM-DD`：前端按本机时间渲染后插在每个上传文件的扩展名前。空串 = 不改名。
+    #[serde(default)]
+    pub upload_suffix: String,
+    /// 启用今天目录：一键上传传到「默认目录/年-月-日」并显示「今天」按钮；关闭则直接传到默认目录。
+    /// 老配置没有这个字段时按开启，保持原来的行为。
+    #[serde(default = "enabled")]
+    pub today_dir: bool,
+    #[serde(default)]
+    pub quick_target: QuickTarget,
     #[serde(default)]
     pub has_password: bool,
     /// 用户确认过的服务器指纹（SFTP 主机密钥 / FTPS 证书），普通 FTP 没有。
@@ -74,6 +84,19 @@ impl ServerConfig {
             &self.root
         }
     }
+}
+
+/// 一键上传（FTP 页上方拖放区）传到哪里。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QuickTarget {
+    /// 默认目录/年-月-日，要启用今天目录。
+    #[default]
+    Today,
+    /// 默认目录。
+    Home,
+    /// 右栏当前所在的目录。
+    Current,
 }
 
 /// 上传或下载时目标位置已有同名文件怎么办。
@@ -131,7 +154,17 @@ pub struct ServerInput {
     pub local_dir: String,
     #[serde(default)]
     pub encoding: NameEncoding,
+    #[serde(default)]
+    pub upload_suffix: String,
+    #[serde(default = "enabled")]
+    pub today_dir: bool,
+    #[serde(default)]
+    pub quick_target: QuickTarget,
     pub fingerprint: Option<String>,
+}
+
+fn enabled() -> bool {
+    true
 }
 
 impl ServerInput {
@@ -185,6 +218,8 @@ pub fn normalize(input: &ServerInput, others: &[ServerConfig]) -> Result<ServerC
             "本地默认目录要写完整路径，如 D:\\patch",
         ));
     }
+    // 不 trim：后缀里的空格可能是有意的
+    check_suffix(&input.upload_suffix)?;
     Ok(ServerConfig {
         id: String::new(),
         name: name.to_string(),
@@ -195,6 +230,13 @@ pub fn normalize(input: &ServerInput, others: &[ServerConfig]) -> Result<ServerC
         root: root.to_string(),
         local_dir: local_dir.to_string(),
         encoding: input.encoding,
+        upload_suffix: input.upload_suffix.clone(),
+        today_dir: input.today_dir,
+        // 今天目录关了就没有「今天」可传，退回默认目录
+        quick_target: match input.quick_target {
+            QuickTarget::Today if !input.today_dir => QuickTarget::Home,
+            t => t,
+        },
         has_password: false,
         fingerprint: match input.protocol {
             Protocol::Ftp => None,
@@ -240,6 +282,9 @@ mod tests {
             root: root.into(),
             local_dir: String::new(),
             encoding: NameEncoding::Auto,
+            upload_suffix: String::new(),
+            today_dir: true,
+            quick_target: QuickTarget::Today,
             fingerprint: Some("SHA256:x".into()),
         }
     }
@@ -265,6 +310,9 @@ mod tests {
         let mut i = input(Protocol::Sftp, "");
         i.local_dir = format!(" {abs} ");
         assert_eq!(normalize(&i, &[]).unwrap().local_dir, abs);
+        let mut i = input(Protocol::Sftp, "");
+        i.today_dir = false;
+        assert_eq!(normalize(&i, &[]).unwrap().quick_target, QuickTarget::Home);
     }
 
     #[test]
@@ -283,6 +331,9 @@ mod tests {
         let mut i = input(Protocol::Sftp, "");
         i.local_dir = "patch".into();
         assert_eq!(code(i), "upload.localDir");
+        let mut i = input(Protocol::Sftp, "");
+        i.upload_suffix = "_HH:mm".into();
+        assert_eq!(code(i), "upload.badSuffix");
         let others = [ServerConfig {
             id: "a".into(),
             name: "生产a".into(),
@@ -294,6 +345,16 @@ mod tests {
                 .code,
             "upload.name"
         );
+    }
+
+    #[test]
+    fn 老配置没有今天目录开关_按开启() {
+        let s: ServerConfig = serde_json::from_str(
+            r#"{"id":"a","name":"n","protocol":"sftp","host":"h","port":22,"user":"u","root":""}"#,
+        )
+        .unwrap();
+        assert!(s.today_dir);
+        assert_eq!(s.upload_suffix, "");
     }
 
     #[test]

@@ -13,7 +13,7 @@ import { LOCAL_KEY, localHome, remoteKey, useLocalList, useLocalPath, useRemoteL
 import { paneAt, usePaneDrag, type Side } from "../../hooks/usePaneDrag";
 import { releaseErrorText } from "../../lib/release";
 import {
-  PROTOCOL_LABEL, datedDir, remoteHome, todayName, ftpLocalEnsureDir, ftpConflicts, ftpCount, ftpDelete, ftpEnqueue, ftpEnsureDir, ftpLocalHome, ftpLocalRename, ftpLocalTrash,
+  PROTOCOL_LABEL, datedDir, quickDir, remoteHome, renderSuffix, todayName, ftpLocalEnsureDir, ftpConflicts, ftpCount, ftpDelete, ftpEnqueue, ftpEnsureDir, ftpLocalHome, ftpLocalRename, ftpLocalTrash,
   ftpLocalMkdir, ftpLocalOpen, ftpMkdir, ftpPickFiles, ftpRename, childPath, groupByDir, picksOf, type Conflict, type ConflictPolicy, type Pick, type TransferRequest, type UploadServer,
 } from "../../lib/upload";
 
@@ -49,7 +49,9 @@ export function FtpPanes({ server, policy, onNavigate }: {
   const fail = (e: unknown) => toast(releaseErrorText(e), "error");
   const refresh = (side: Side) => void qc.invalidateQueries({ queryKey: side === "local" ? LOCAL_KEY : remoteKey(server.id) });
 
-  const send = async (req: TransferRequest) => {
+  const send = async (base: Omit<TransferRequest, "suffix">) => {
+    // 后缀只渲染这一次：同名弹窗里确认的名字和随后真正上传的必须一样
+    const req = { ...base, suffix: base.direction === "up" ? renderSuffix(server.uploadSuffix) : "" };
     try {
       const conflicts = policy === "ask" ? await ftpConflicts(req) : [];
       if (conflicts.length) setDialog({ kind: "conflict", req, conflicts });
@@ -73,9 +75,8 @@ export function FtpPanes({ server, policy, onNavigate }: {
     }
   };
   const uploadHere = (paths: string[]) => { if (remote.data) uploadPaths(paths, remote.data.path); };
-  // 今天的目录先逐级建好再进：一键上传查同名要目录在，右栏也能马上看着文件传完
-  const enterToday = async () => {
-    const dir = datedDir(server);
+  // 今天目录 / 一键上传的目录先逐级建好再进：一键上传查同名要目录在，右栏也能马上看着文件传完
+  const enterDir = async (dir: string) => {
     try {
       await ftpEnsureDir(server.id, dir);
     } catch (e) {
@@ -86,7 +87,9 @@ export function FtpPanes({ server, policy, onNavigate }: {
     return dir;
   };
   const uploadDated = async (paths: string[]) => {
-    const dir = paths.length ? await enterToday() : null;
+    if (!paths.length) return;
+    if (server.quickTarget === "current") return uploadHere(paths);
+    const dir = await enterDir(quickDir(server));
     if (dir) uploadPaths(paths, dir);
   };
   const hint = (side: Side, n: number) => side === "remote"
@@ -174,25 +177,25 @@ export function FtpPanes({ server, policy, onNavigate }: {
     <button type="button" data-pane="dated" onClick={() => void ftpPickFiles().then(uploadDated, fail)}
       className={`flex items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 py-3 text-sm transition-colors ${drop?.side === "dated"
         ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground hover:border-primary/60 hover:text-foreground"}`}>
-      <Icon name="upload" size={16} />把文件拖到这里，或点击选择，上传到 {server.name} 的<span className="font-mono">{datedDir(server)}/</span>
+      <Icon name="upload" size={16} />把文件拖到这里，或点击选择，{server.quickTarget === "current"
+        ? <>上传到右栏当前目录<span className="font-mono">{remotePath}</span></>
+        : <>上传到 {server.name} 的{server.quickTarget === "today" && server.todayDir ? "今天目录" : "默认目录"}<span className="font-mono">{quickDir(server)}</span></>}
     </button>
     <div className="grid grid-cols-2 items-stretch gap-2">
       <FilePane {...paneProps("local")} title="本地" path={localPath ?? ""}
         quick={<>
           <Button variant="ghost" size="icon" aria-label="默认目录" title={`默认目录：${server.localDir || "用户目录"}`}
             onClick={() => void localHome(server).then(pane("local").go)}><Icon name="home" size={16} /></Button>
-          {/* 没设本地默认目录时不往用户目录里建日期文件夹 */}
-          <Button variant="ghost" size="icon" aria-label="今天" disabled={!server.localDir}
-            title={server.localDir ? `今天：${server.localDir}\\${todayName()}（没有就建）` : "先在设置 · FTP 里给这个环境填本地默认目录"}
-            onClick={() => void ftpLocalEnsureDir(server.localDir, [todayName()]).then(pane("local").go, fail)}><Icon name="calendar" size={16} /></Button>
+          {server.todayDir && <Button variant="ghost" size="icon" aria-label="今天" title="快速进入今天目录"
+            onClick={() => void localHome(server).then((home) => ftpLocalEnsureDir(home, [todayName()])).then(pane("local").go, fail)}><Icon name="calendar" size={16} /></Button>}
         </>}
         errorAction={<Button size="sm" variant="outline" className="self-start" onClick={() => void ftpLocalHome().then(pane("local").go)}>回到用户目录</Button>} />
       <FilePane {...paneProps("remote")} path={remotePath}
         quick={<>
           <Button variant="ghost" size="icon" aria-label="默认目录" title={`默认目录：${remoteHome(server)}`}
             onClick={() => pane("remote").go(remoteHome(server))}><Icon name="home" size={16} /></Button>
-          <Button variant="ghost" size="icon" aria-label="今天" title={`今天：${datedDir(server)}（没有就建）`}
-            onClick={() => void enterToday()}><Icon name="calendar" size={16} /></Button>
+          {server.todayDir && <Button variant="ghost" size="icon" aria-label="今天" title="快速进入今天目录"
+            onClick={() => void enterDir(datedDir(server))}><Icon name="calendar" size={16} /></Button>}
         </>}
         title={<>{server.name}<Badge variant={server.protocol === "ftp" ? "destructive" : "secondary"}>{PROTOCOL_LABEL[server.protocol]}</Badge>
           <span className="truncate">{server.host}:{server.port} · {server.user}</span></>}

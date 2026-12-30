@@ -12,7 +12,7 @@ use crate::release::error::AppError;
 use crate::release::secret;
 use crate::state::AppState;
 use crate::upload::local::{self, Listing};
-use crate::upload::paths::{check_name, join, normalize_dir, parent};
+use crate::upload::paths::{check_name, check_suffix, join, normalize_dir, parent};
 use crate::upload::remote::{self, Connected, Remote};
 use crate::upload::session;
 use crate::upload::store::{self, ConflictPolicy, ServerConfig, ServerInput, UploadConfig};
@@ -380,6 +380,9 @@ pub struct TransferRequest {
     pub from_dir: String,
     pub picks: Vec<Pick>,
     pub to_dir: String,
+    /// 上传文件名后缀，前端按环境的模板和本机时间渲染好；查同名和入队传同一个值。
+    #[serde(default)]
+    pub suffix: String,
 }
 
 impl TransferRequest {
@@ -388,13 +391,17 @@ impl TransferRequest {
         self.picks.iter().try_for_each(|p| check_name(&p.name))?;
         match self.direction {
             Direction::Up => {
+                check_suffix(&self.suffix)?;
                 self.to_dir = normalize_dir(&self.to_dir)?;
                 // 本地项按磁盘上的实际类型：从资源管理器拖进来的路径不带这个信息
                 for p in &mut self.picks {
                     p.is_dir = Path::new(&self.from_dir).join(&p.name).is_dir();
                 }
             }
-            Direction::Down => self.from_dir = normalize_dir(&self.from_dir)?,
+            Direction::Down => {
+                self.from_dir = normalize_dir(&self.from_dir)?;
+                self.suffix.clear();
+            }
         }
         Ok(self)
     }
@@ -409,7 +416,14 @@ pub async fn ftp_conflicts(
     let req = req.checked()?;
     let id = req.server_id.clone();
     on_server(&state, &id, move |r| {
-        transfer::conflicts(r, req.direction, &req.from_dir, &req.picks, &req.to_dir)
+        transfer::conflicts(
+            r,
+            req.direction,
+            &req.from_dir,
+            &req.picks,
+            &req.to_dir,
+            &req.suffix,
+        )
     })
     .await
 }
@@ -444,6 +458,7 @@ pub async fn ftp_enqueue(
             pick,
             to_dir: req.to_dir.clone(),
             rule: rule.clone(),
+            suffix: req.suffix.clone(),
         })
         .collect();
     Ok(transfer::enqueue(Arc::new(app), jobs))
