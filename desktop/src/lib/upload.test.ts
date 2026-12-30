@@ -17,9 +17,9 @@ describe("FTP", () => {
     expect(picksOf(entries, ["b.zip", "旧版本", "gone.zip"])).toEqual([{ name: "旧版本", isDir: true }, { name: "b.zip", isDir: false }]);
   });
 
-  it("一键上传目录：默认目录/年/月日，月日补零，默认目录是根时不出双斜杠", () => {
-    expect(datedDir({ root: "/patch" }, new Date(2026, 0, 5))).toBe("/patch/2026/0105");
-    expect(datedDir({ root: "" }, new Date(2026, 11, 30))).toBe("/2026/1230");
+  it("今天的目录：默认目录/年/年-月-日，月日补零，默认目录是根时不出双斜杠", () => {
+    expect(datedDir({ root: "/patch" }, new Date(2026, 0, 5))).toBe("/patch/2026/2026-01-05");
+    expect(datedDir({ root: "" }, new Date(2026, 11, 30))).toBe("/2026/2026-12-30");
   });
 
   it("拖进来的路径按目录分组，盘符根目录带反斜杠", () => {

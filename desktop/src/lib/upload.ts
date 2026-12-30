@@ -17,6 +17,8 @@ export interface UploadServer {
   user: string;
   /** 默认目录：以 `/` 开头、不带末尾 `/`；服务器根目录是空串。 */
   root: string;
+  /** 本地默认目录，空串 = 用户目录。 */
+  localDir: string;
   encoding: NameEncoding;
   hasPassword: boolean;
   /** 用户确认过的服务器指纹；普通 FTP 没有。 */
@@ -85,6 +87,7 @@ export const ftpList = (serverId: string, path: string) => invoke<Listing>("ftp_
 export const ftpMkdir = (serverId: string, dir: string, name: string) => invoke<void>("ftp_mkdir", { serverId, dir, name });
 export const ftpEnsureDir = (serverId: string, dir: string) => invoke<void>("ftp_ensure_dir", { serverId, dir });
 export const ftpPickFiles = () => invoke<string[]>("ftp_pick_files");
+export const ftpPickFolder = () => invoke<string | null>("ftp_pick_folder");
 export const ftpRename = (serverId: string, dir: string, from: string, to: string) => invoke<void>("ftp_rename", { serverId, dir, from, to });
 export const ftpCount = (serverId: string, dir: string, picks: Pick[]) => invoke<number>("ftp_count", { serverId, dir, picks });
 export const ftpDelete = (serverId: string, dir: string, picks: Pick[]) => invoke<void>("ftp_delete", { serverId, dir, picks });
@@ -101,10 +104,11 @@ export const PROTOCOL_LABEL: Record<Protocol, string> = { ftp: "FTP", ftps: "FTP
 export const DEFAULT_PORT: Record<Protocol, number> = { ftp: 21, ftps: 21, sftp: 22 };
 export const remoteHome = (s: { root: string }) => s.root || "/";
 
-/** 一键上传的目标：默认目录/年/月日，如 /patch/2026/1230。按本机日期算。 */
+/** 今天的目录（一键上传和「今天」按钮用）：默认目录/年/年-月-日，如 /patch/2026/2026-12-30。按本机日期算。 */
 export function datedDir(s: { root: string }, now = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${s.root}/${now.getFullYear()}/${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
+  const y = now.getFullYear();
+  return `${s.root}/${y}/${y}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
 /** 进入子目录。本地栏的空路径是盘符列表，里面的名字（`D:\`）本身就是路径。 */

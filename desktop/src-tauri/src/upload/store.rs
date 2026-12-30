@@ -53,6 +53,9 @@ pub struct ServerConfig {
     /// 默认目录（打开时远程栏先进入的目录），规整成以 `/` 开头、不带末尾 `/`；服务器根目录就是空串。
     /// 字段名沿用旧版的 `root`，已有配置不用迁移。
     pub root: String,
+    /// 本地默认目录：第一次打开这个环境时左栏进入的目录，左栏「默认目录」按钮也回到这里。空串 = 用户目录。
+    #[serde(default)]
+    pub local_dir: String,
     #[serde(default)]
     pub encoding: NameEncoding,
     #[serde(default)]
@@ -125,6 +128,8 @@ pub struct ServerInput {
     pub password: Option<String>,
     pub root: String,
     #[serde(default)]
+    pub local_dir: String,
+    #[serde(default)]
     pub encoding: NameEncoding,
     pub fingerprint: Option<String>,
 }
@@ -172,6 +177,14 @@ pub fn normalize(input: &ServerInput, others: &[ServerConfig]) -> Result<ServerC
             "默认目录要以 / 开头，如 /patch",
         ));
     }
+    // 不要求目录现在就存在：可能在没插上的 U 盘或网络盘上，打开时左栏会报不存在
+    let local_dir = input.local_dir.trim();
+    if !local_dir.is_empty() && !Path::new(local_dir).is_absolute() {
+        return Err(AppError::input(
+            "upload.localDir",
+            "本地默认目录要写完整路径，如 D:\\patch",
+        ));
+    }
     Ok(ServerConfig {
         id: String::new(),
         name: name.to_string(),
@@ -180,6 +193,7 @@ pub fn normalize(input: &ServerInput, others: &[ServerConfig]) -> Result<ServerC
         port: input.port,
         user: user.to_string(),
         root: root.to_string(),
+        local_dir: local_dir.to_string(),
         encoding: input.encoding,
         has_password: false,
         fingerprint: match input.protocol {
@@ -224,6 +238,7 @@ mod tests {
             user: " deploy ".into(),
             password: None,
             root: root.into(),
+            local_dir: String::new(),
             encoding: NameEncoding::Auto,
             fingerprint: Some("SHA256:x".into()),
         }
@@ -246,6 +261,10 @@ mod tests {
         let root = normalize(&input(Protocol::Ftp, "/"), &[]).unwrap();
         assert_eq!((root.root.as_str(), root.home()), ("", "/"));
         assert_eq!(root.fingerprint, None);
+        let abs = std::env::temp_dir().to_string_lossy().into_owned();
+        let mut i = input(Protocol::Sftp, "");
+        i.local_dir = format!(" {abs} ");
+        assert_eq!(normalize(&i, &[]).unwrap().local_dir, abs);
     }
 
     #[test]
@@ -261,6 +280,9 @@ mod tests {
         let mut i = input(Protocol::Sftp, "");
         i.user = " ".into();
         assert_eq!(code(i), "upload.user");
+        let mut i = input(Protocol::Sftp, "");
+        i.local_dir = "patch".into();
+        assert_eq!(code(i), "upload.localDir");
         let others = [ServerConfig {
             id: "a".into(),
             name: "生产a".into(),

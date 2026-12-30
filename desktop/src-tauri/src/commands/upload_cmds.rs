@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+use tauri_plugin_dialog::DialogExt;
 
 use crate::release::error::AppError;
 use crate::release::secret;
@@ -228,6 +229,24 @@ pub async fn ftp_ensure_dir(
 #[tauri::command]
 pub async fn ftp_pick_files(app: tauri::AppHandle) -> Result<Vec<String>, AppError> {
     super::release_cmds::pick_files(&app, "选择要上传的文件", None).await
+}
+
+/// 系统对话框选本地默认目录；取消返回 None。
+#[tauri::command]
+pub async fn ftp_pick_folder(app: tauri::AppHandle) -> Result<Option<String>, AppError> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("选择本地默认目录")
+        .pick_folder(move |dir| {
+            let _ = tx.send(dir);
+        });
+    let dir = rx
+        .await
+        .map_err(|_| AppError::internal("release.dialog", "文件对话框异常关闭"))?;
+    Ok(dir
+        .and_then(|d| d.into_path().ok())
+        .map(|p| p.to_string_lossy().into_owned()))
 }
 
 fn exists_error(name: &str) -> AppError {

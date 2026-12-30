@@ -5,10 +5,10 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { InlineNotice } from "../ui/notice";
 import { SettingsChoice } from "../ui/SettingsChoice";
-import { SERVERS_KEY, forgetRemote } from "../../hooks/useUpload";
+import { SERVERS_KEY, forgetDirs } from "../../hooks/useUpload";
 import { releaseErrorText } from "../../lib/release";
 import {
-  DEFAULT_PORT, uploadServerSave, uploadServerTest,
+  DEFAULT_PORT, ftpPickFolder, uploadServerSave, uploadServerTest,
   type NameEncoding, type Protocol, type UploadServer, type UploadServerInput,
 } from "../../lib/upload";
 
@@ -22,7 +22,7 @@ export function ServerDialog({ server, onClose }: { server: UploadServer | null;
   const qc = useQueryClient();
   const [form, setForm] = useState<Form>({
     name: server?.name ?? "", protocol: server?.protocol ?? "sftp", host: server?.host ?? "", port: String(server?.port ?? 22),
-    user: server?.user ?? "", password: "", root: server?.root ?? "/", encoding: server?.encoding ?? "auto", fingerprint: server?.fingerprint ?? null,
+    user: server?.user ?? "", password: "", root: server?.root ?? "/", localDir: server?.localDir ?? "", encoding: server?.encoding ?? "auto", fingerprint: server?.fingerprint ?? null,
   });
   const [busy, setBusy] = useState<"test" | "save" | null>(null);
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
@@ -55,7 +55,7 @@ export function ServerDialog({ server, onClose }: { server: UploadServer | null;
     setResult(null);
     try {
       qc.setQueryData(SERVERS_KEY, await uploadServerSave(input(form)));
-      if (server) forgetRemote(qc, server.id);
+      if (server) forgetDirs(qc, server.id);
       onClose();
     } catch (e) {
       setResult({ ok: false, text: releaseErrorText(e) });
@@ -85,7 +85,15 @@ export function ServerDialog({ server, onClose }: { server: UploadServer | null;
       <div className="grid grid-cols-[1fr_96px] gap-2">{field("host", "主机")}{field("port", "端口")}</div>
       {field("user", "用户名")}
       {field("password", "密码", `${server?.hasPassword ? "留空 = 保留已保存的密码；" : ""}保存后存入系统密钥库，不写进配置文件`)}
-      {field("root", "默认目录", "打开这个 FTP 时右栏先进入的目录；一键上传传到它下面的 年/月日 目录")}
+      {field("root", "默认目录", "第一次打开这个 FTP 时右栏进入的目录；一键上传和「今天」按钮用它下面的 年/年-月-日 目录")}
+      <div className="flex flex-col gap-1 text-sm">本地默认目录
+        <div className="flex gap-2">
+          <Input aria-label="本地默认目录" value={form.localDir} placeholder="不填 = 用户目录" spellCheck={false} autoComplete="off" disabled={!!busy}
+            onChange={(e) => change({ localDir: e.target.value })} />
+          <Button variant="outline" className="shrink-0" disabled={!!busy} onClick={() => void ftpPickFolder().then((d) => d && change({ localDir: d }))}>选择…</Button>
+        </div>
+        <span className="text-xs text-muted-foreground">第一次打开这个 FTP 时左栏进入的目录，左栏的「默认目录」按钮也回到这里</span>
+      </div>
       {form.protocol !== "sftp" && <div className="flex items-center justify-between text-sm">文件名编码
         <SettingsChoice label="文件名编码" value={form.encoding} disabled={!!busy}
           options={[{ value: "auto", label: "自动" }, { value: "utf8", label: "UTF-8" }, { value: "gbk", label: "GBK" }]}

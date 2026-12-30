@@ -18,7 +18,7 @@ const ROW = "grid grid-cols-[minmax(0,1fr)_80px_128px] items-center gap-2 px-3";
  * 一栏文件列表（本地或远程）。只管展示、选择、快捷键和右键菜单；真正的操作交给 `onCommand`，
  * 由上层带着两栏各自的当前目录去做。操作用的目录一律是列表返回的 `listing.path`。
  */
-export function FilePane({ side, title, path, listing, error, loading, selected, dropHint, errorAction,
+export function FilePane({ side, title, path, listing, error, loading, selected, dropHint, errorAction, quick,
   onSelect, onOpen, onCommand, onDragStart, wasDrag }: {
   side: Side;
   title: ReactNode;
@@ -31,6 +31,8 @@ export function FilePane({ side, title, path, listing, error, loading, selected,
   /** 拖拽悬停在这一栏上时的提示，如「松开上传 2 项到 /patch」。 */
   dropHint: string | null;
   errorAction?: ReactNode;
+  /** 路径框后面的快速跳转按钮（默认目录、今天）。 */
+  quick?: ReactNode;
   onSelect: (names: string[]) => void;
   onOpen: (path: string) => void;
   onCommand: (cmd: PaneCommand) => void;
@@ -103,6 +105,7 @@ export function FilePane({ side, title, path, listing, error, loading, selected,
       <Input className="h-8 flex-1 font-mono text-xs" aria-label="路径" value={typed} spellCheck={false}
         placeholder={remote ? "/" : "此电脑"} onChange={(e) => setTyped(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter") onOpen(typed.trim()); }} />
+      {quick}
       <Button variant="ghost" size="icon" aria-label="刷新" onClick={() => onCommand("refresh")}><Icon name="refresh" size={16} /></Button>
       {remote && <>
         <Button variant="ghost" size="icon" aria-label="新建文件夹" disabled={!listing} onClick={() => onCommand("mkdir")}><Icon name="plus" size={16} /></Button>

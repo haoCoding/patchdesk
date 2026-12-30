@@ -9,11 +9,11 @@ import { toast } from "../ui/toast";
 import { FilePane, type PaneCommand } from "./FilePane";
 import { NameDialog } from "./NameDialog";
 import { ConflictDialog } from "./ConflictDialog";
-import { LOCAL_KEY, remoteKey, useLocalList, useLocalPath, useRemoteList, useRemotePath } from "../../hooks/useUpload";
+import { LOCAL_KEY, localHome, remoteKey, useLocalList, useLocalPath, useRemoteList, useRemotePath } from "../../hooks/useUpload";
 import { paneAt, usePaneDrag, type Side } from "../../hooks/usePaneDrag";
 import { releaseErrorText } from "../../lib/release";
 import {
-  PROTOCOL_LABEL, datedDir, ftpConflicts, ftpCount, ftpDelete, ftpEnqueue, ftpEnsureDir, ftpLocalHome, ftpLocalRename, ftpLocalTrash,
+  PROTOCOL_LABEL, datedDir, remoteHome, ftpConflicts, ftpCount, ftpDelete, ftpEnqueue, ftpEnsureDir, ftpLocalHome, ftpLocalRename, ftpLocalTrash,
   ftpMkdir, ftpPickFiles, ftpRename, groupByDir, picksOf, type Conflict, type ConflictPolicy, type Pick, type TransferRequest, type UploadServer,
 } from "../../lib/upload";
 
@@ -34,7 +34,7 @@ export function FtpPanes({ server, policy, onNavigate }: {
   onNavigate: (tab: string, anchor?: string) => void;
 }) {
   const qc = useQueryClient();
-  const [localPath, setLocalPath] = useLocalPath();
+  const [localPath, setLocalPath] = useLocalPath(server);
   const [remotePath, setRemotePath] = useRemotePath(server);
   const local = useLocalList(localPath);
   const remote = useRemoteList(server.id, remotePath);
@@ -73,17 +73,21 @@ export function FtpPanes({ server, policy, onNavigate }: {
     }
   };
   const uploadHere = (paths: string[]) => { if (remote.data) uploadPaths(paths, remote.data.path); };
-  // 先建好日期目录再入队：查同名要目录在，右栏也能马上跳过去看着文件传完
-  const uploadDated = async (paths: string[]) => {
-    if (!paths.length) return;
+  // 今天的目录先逐级建好再进：一键上传查同名要目录在，右栏也能马上看着文件传完
+  const enterToday = async () => {
     const dir = datedDir(server);
     try {
       await ftpEnsureDir(server.id, dir);
     } catch (e) {
-      return fail(e);
+      fail(e);
+      return null;
     }
     pane("remote").go(dir);
-    uploadPaths(paths, dir);
+    return dir;
+  };
+  const uploadDated = async (paths: string[]) => {
+    const dir = paths.length ? await enterToday() : null;
+    if (dir) uploadPaths(paths, dir);
   };
   const hint = (side: Side, n: number) => side === "remote"
     ? `松开上传${n ? ` ${n} 项` : ""}到 ${remote.data?.path ?? ""}`
@@ -168,14 +172,18 @@ export function FtpPanes({ server, policy, onNavigate }: {
         ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground hover:border-primary/60 hover:text-foreground"}`}>
       <Icon name="upload" size={16} />把文件拖到这里，或点击选择，上传到 {server.name} 的<span className="font-mono">{datedDir(server)}/</span>
     </button>
-    <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-stretch gap-2">
+    <div className="grid grid-cols-2 items-stretch gap-2">
       <FilePane {...paneProps("local")} title="本地" path={localPath ?? ""}
+        quick={<Button variant="ghost" size="icon" aria-label="默认目录" title={`默认目录：${server.localDir || "用户目录"}`}
+          onClick={() => void localHome(server).then(pane("local").go)}><Icon name="home" size={16} /></Button>}
         errorAction={<Button size="sm" variant="outline" className="self-start" onClick={() => void ftpLocalHome().then(pane("local").go)}>回到用户目录</Button>} />
-      <div className="flex flex-col items-center justify-center gap-2">
-        <Button size="sm" disabled={!localSel.length || !remote.data} onClick={() => transfer("local")}>上传<Icon name="arrowRight" size={14} /></Button>
-        <Button size="sm" variant="outline" disabled={!remoteSel.length || !local.data} onClick={() => transfer("remote")}><Icon name="arrowLeft" size={14} />下载</Button>
-      </div>
       <FilePane {...paneProps("remote")} path={remotePath}
+        quick={<>
+          <Button variant="ghost" size="icon" aria-label="默认目录" title={`默认目录：${remoteHome(server)}`}
+            onClick={() => pane("remote").go(remoteHome(server))}><Icon name="home" size={16} /></Button>
+          <Button variant="ghost" size="icon" aria-label="今天" title={`今天：${datedDir(server)}（没有就建）`}
+            onClick={() => void enterToday()}><Icon name="calendar" size={16} /></Button>
+        </>}
         title={<>{server.name}<Badge variant={server.protocol === "ftp" ? "destructive" : "secondary"}>{PROTOCOL_LABEL[server.protocol]}</Badge>
           <span className="truncate">{server.host}:{server.port} · {server.user}</span></>}
         errorAction={<div className="flex gap-2">

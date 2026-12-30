@@ -23,14 +23,17 @@ export function useRemoteList(serverId: string, path: string) {
   return useQuery({ queryKey: [...remoteKey(serverId), path], queryFn: () => ftpList(serverId, path), retry: false, refetchOnWindowFocus: false });
 }
 
-// 两栏的当前目录存在组件外：切到别的页面再回来还在原来的目录。本地目录跨重启记住。
-const LOCAL_DIR = "patchdesk.ftp.localDir";
+// 两栏的当前目录按环境存在组件外：切到别的页面再回来还在原来的目录。本地目录跨重启记住。
+const localKey = (serverId: string) => `patchdesk.ftp.localDir.${serverId}`;
 const remoteDirs = new Map<string, string>();
 
-export function useLocalPath(): [string | null, (p: string) => void] {
-  const [path, setPath] = useState<string | null>(() => localStorage.getItem(LOCAL_DIR));
-  useEffect(() => { if (path === null) void ftpLocalHome().then(setPath); }, [path]);
-  return [path, (p) => { localStorage.setItem(LOCAL_DIR, p); setPath(p); }];
+/** 本地默认目录，没设就是用户目录。 */
+export const localHome = (server: UploadServer) => (server.localDir ? Promise.resolve(server.localDir) : ftpLocalHome());
+
+export function useLocalPath(server: UploadServer): [string | null, (p: string) => void] {
+  const [path, setPath] = useState<string | null>(() => localStorage.getItem(localKey(server.id)));
+  useEffect(() => { if (path === null) void localHome(server).then(setPath); }, [path, server]);
+  return [path, (p) => { localStorage.setItem(localKey(server.id), p); setPath(p); }];
 }
 
 export function useRemotePath(server: UploadServer): [string, (p: string) => void] {
@@ -38,8 +41,9 @@ export function useRemotePath(server: UploadServer): [string, (p: string) => voi
   return [path, (p) => { remoteDirs.set(server.id, p); setPath(p); }];
 }
 
-/** 环境改过（主机、默认目录等）：丢掉记住的目录和缓存的列表，下次打开从新的默认目录重新列。 */
-export function forgetRemote(qc: QueryClient, serverId: string) {
+/** 环境改过（主机、默认目录等）：丢掉两栏记住的目录和缓存的列表，下次打开从新的默认目录重新列。 */
+export function forgetDirs(qc: QueryClient, serverId: string) {
+  localStorage.removeItem(localKey(serverId));
   remoteDirs.delete(serverId);
   qc.removeQueries({ queryKey: remoteKey(serverId) });
 }

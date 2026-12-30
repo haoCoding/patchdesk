@@ -547,6 +547,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             commands::ftp_mkdir,
             commands::ftp_ensure_dir,
             commands::ftp_pick_files,
+            commands::ftp_pick_folder,
             commands::ftp_rename,
             commands::ftp_count,
             commands::ftp_delete,
