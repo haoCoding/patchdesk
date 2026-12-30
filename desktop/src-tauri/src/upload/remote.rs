@@ -109,8 +109,17 @@ pub struct Tree {
     pub files: Vec<(String, Entry)>,
 }
 
+const MAX_DEPTH: usize = 32;
+
 pub fn walk(r: &mut dyn Remote, dir: &str) -> Result<Tree, AppError> {
     fn go(r: &mut dyn Remote, dir: &str, prefix: &str, out: &mut Tree) -> Result<(), AppError> {
+        // 有的 MLSD 服务器把指向目录的链接报成目录，链接指回上级就会无限递归
+        if prefix.matches('/').count() >= MAX_DEPTH {
+            return Err(AppError::input(
+                "upload.tooDeep",
+                format!("目录超过 {MAX_DEPTH} 层，可能是链接绕成了环：{dir}"),
+            ));
+        }
         for e in r.list(dir)? {
             let rel = if prefix.is_empty() {
                 e.name.clone()
@@ -131,8 +140,12 @@ pub fn walk(r: &mut dyn Remote, dir: &str) -> Result<Tree, AppError> {
     Ok(out)
 }
 
-/// 连同内容删掉一个目录。符号链接在列表里算文件，只删链接不动它指向的东西。
+/// 连同内容删掉一个目录。先当链接删：有的 MLSD 服务器把指向目录的链接报成目录，直接递归会删到链接目标里的
+/// 文件。删文件能删掉 Unix 符号链接，删空目录能删掉 Windows 联接和真的空目录；都不行才是非空的真目录。
 pub fn remove_tree(r: &mut dyn Remote, dir: &str) -> Result<(), AppError> {
+    if r.remove(dir).is_ok() || r.remove_dir(dir).is_ok() {
+        return Ok(());
+    }
     for e in r.list(dir)? {
         let path = join(dir, &e.name);
         if e.is_dir {
@@ -242,12 +255,15 @@ impl suppaftp::Encoding for Gbk {
     }
 }
 
-/// 解析 MLSD 或 LIST（Unix / DOS 风格）的一行。`.`、`..` 和看不懂的行不要，看不懂的记日志。
-fn parse_line(line: &str, mlsd: bool, dir: &str) -> Option<Entry> {
+/// 解析 MLSD 或 LIST（Unix / DOS 风格）的一行。`.`、`..` 和 LIST 开头的 total 行不要；看不懂的返回解析错误。
+fn parse_line(line: &str, mlsd: bool) -> Result<Option<Entry>, String> {
     // MLSD 的 cdir/pdir 是当前目录和上级自己，名字可能是完整路径；当成子目录会在递归删除时删到自己头上。
     let lower = line.to_ascii_lowercase();
     if mlsd && (lower.contains("type=cdir") || lower.contains("type=pdir")) {
-        return None;
+        return Ok(None);
+    }
+    if !mlsd && (lower.starts_with("total ") || line.trim().is_empty()) {
+        return Ok(None);
     }
     // LIST 只试 Unix 和 DOS 两种：suppaftp 通用解析最后还会按 MLST 试，会把开头的「total 12」当成文件
     let parsed = if mlsd {
@@ -256,17 +272,14 @@ fn parse_line(line: &str, mlsd: bool, dir: &str) -> Option<Entry> {
         ListParser::parse_posix(line).or_else(|_| ListParser::parse_dos(line))
     };
     match parsed {
-        Ok(f) if matches!(f.name(), "." | "..") || f.name().contains('/') => None,
-        Ok(f) => Some(Entry {
+        Ok(f) if matches!(f.name(), "." | "..") || f.name().contains('/') => Ok(None),
+        Ok(f) => Ok(Some(Entry {
             name: f.name().to_string(),
             is_dir: f.is_directory(),
             size: f.size() as u64,
             modified: unix_secs(f.modified()),
-        }),
-        Err(e) => {
-            log::warn!("看不懂的目录行（{dir}）：{line}（{e}）");
-            None
-        }
+        })),
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -340,10 +353,24 @@ impl<T: TlsStream + Send> Remote for Ftp<T> {
             self.ftp.cwd(dir).map_err(fail)?;
             self.ftp.list(None).map_err(fail)?
         };
-        let mut out: Vec<Entry> = lines
-            .iter()
-            .filter_map(|line| parse_line(line, self.mlsd, dir))
-            .collect();
+        let mut out = Vec::new();
+        let mut odd = None;
+        for line in &lines {
+            match parse_line(line, self.mlsd) {
+                Ok(e) => out.extend(e),
+                Err(e) => {
+                    log::warn!("看不懂的目录行（{dir}）：{line}（{e}）");
+                    odd.get_or_insert(line);
+                }
+            }
+        }
+        // 一行都没看懂时不能当成空文件夹显示：用户会以为目录是空的
+        if let (true, Some(line)) = (out.is_empty(), odd) {
+            return Err(AppError::unavailable(
+                "upload.listFormat",
+                format!("看不懂服务器返回的目录列表（{dir}），第一行是：{line}"),
+            ));
+        }
         sort_entries(&mut out);
         Ok(out)
     }
@@ -788,8 +815,11 @@ mod tests {
 
     #[test]
     fn 目录行_unix_dos_mlsd_都认_自己和上级不要() {
-        let name =
-            |line: &str, mlsd| parse_line(line, mlsd, "/").map(|e| (e.name, e.is_dir, e.size));
+        let name = |line: &str, mlsd| {
+            parse_line(line, mlsd)
+                .unwrap()
+                .map(|e| (e.name, e.is_dir, e.size))
+        };
         assert_eq!(
             name(
                 "-rw-r--r--   1 deploy deploy  3145728 Dec 29 10:02 7691_采购 订单.zip",
@@ -820,6 +850,7 @@ mod tests {
         assert_eq!(name("type=pdir;modify=20261229100200; ..", true), None);
         assert_eq!(name("drwxr-xr-x 2 u g 4096 Dec 29 10:02 ..", false), None);
         assert_eq!(name("total 12", false), None);
+        assert!(parse_line("不认识的格式 a.zip", false).is_err());
     }
 
     #[test]

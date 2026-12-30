@@ -78,13 +78,15 @@ export function FilePane({ side, title, path, listing, error, loading, selected,
     setMenu({ x: e.clientX, y: e.clientY });
   };
   const key = (e: KeyboardEvent) => {
-    if (e.target instanceof HTMLInputElement) return;
+    // 菜单是 portal，但 React 事件仍冒泡到这里；菜单开着时按键归菜单
+    if (menu || e.target instanceof HTMLInputElement) return;
     const ctrl = e.ctrlKey || e.metaKey;
     const act = (fn: () => void) => { e.preventDefault(); fn(); };
     if (e.key === "F5") act(() => onCommand("refresh"));
     else if (e.key === "F2" && one) act(() => onCommand("rename"));
     else if (e.key === "Delete" && selected.length) act(() => onCommand("delete"));
-    else if (e.key === "Enter" && one?.isDir) act(() => open(one.name));
+    // 焦点在工具栏按钮上时 Enter 是点按钮，不是进文件夹
+    else if (e.key === "Enter" && one?.isDir && e.target === e.currentTarget) act(() => open(one.name));
     else if (e.key === "Backspace" && parent !== null) act(() => onOpen(parent));
     else if (ctrl && e.key.toLowerCase() === "a") act(() => onSelect(names));
   };

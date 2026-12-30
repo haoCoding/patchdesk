@@ -5,7 +5,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { InlineNotice } from "../ui/notice";
 import { SettingsChoice } from "../ui/SettingsChoice";
-import { SERVERS_KEY } from "../../hooks/useUpload";
+import { SERVERS_KEY, forgetRemote } from "../../hooks/useUpload";
 import { releaseErrorText } from "../../lib/release";
 import {
   DEFAULT_PORT, uploadServerSave, uploadServerTest,
@@ -55,6 +55,7 @@ export function ServerDialog({ server, onClose }: { server: UploadServer | null;
     setResult(null);
     try {
       qc.setQueryData(SERVERS_KEY, await uploadServerSave(input(form)));
+      if (server) forgetRemote(qc, server.id);
       onClose();
     } catch (e) {
       setResult({ ok: false, text: releaseErrorText(e) });

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
   ftpList, ftpLocalHome, ftpLocalList, ftpTransfers, isFinished, onTransfers, remoteHome, uploadServers,
   type Transfer, type UploadServer,
@@ -36,6 +36,12 @@ export function useLocalPath(): [string | null, (p: string) => void] {
 export function useRemotePath(server: UploadServer): [string, (p: string) => void] {
   const [path, setPath] = useState(() => remoteDirs.get(server.id) ?? remoteHome(server));
   return [path, (p) => { remoteDirs.set(server.id, p); setPath(p); }];
+}
+
+/** 环境改过（主机、默认目录等）：丢掉记住的目录和缓存的列表，下次打开从新的默认目录重新列。 */
+export function forgetRemote(qc: QueryClient, serverId: string) {
+  remoteDirs.delete(serverId);
+  qc.removeQueries({ queryKey: remoteKey(serverId) });
 }
 
 /** 传输队列由后端持有：首次取快照，之后只听事件（见 useFtpEvents），不轮询。 */

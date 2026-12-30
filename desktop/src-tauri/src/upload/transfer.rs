@@ -711,12 +711,17 @@ mod tests {
             self.files.insert(to.into(), data);
             Ok(())
         }
+        // 和真服务器一样：删文件删不了目录，删目录只删得了空的（remove_tree 靠这两条判断是不是链接）
         fn remove(&mut self, p: &str) -> Result<(), AppError> {
-            self.files.remove(p);
-            Ok(())
+            match self.files.remove(p) {
+                Some(_) => Ok(()),
+                None => Err(AppError::input("x", "不是文件")),
+            }
         }
         fn remove_dir(&mut self, p: &str) -> Result<(), AppError> {
-            assert!(self.list(p)?.is_empty(), "只能删空目录");
+            if !self.dirs.contains(p) || !self.list(p)?.is_empty() {
+                return Err(AppError::input("x", "不是空目录"));
+            }
             self.dirs.remove(p);
             Ok(())
         }
